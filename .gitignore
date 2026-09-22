@@ -5,3 +5,5 @@ __pycache__/
 .ruff_cache/
 .env
 dist/
+.local/
+compose.override.yaml

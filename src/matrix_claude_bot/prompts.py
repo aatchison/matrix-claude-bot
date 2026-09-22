@@ -13,9 +13,13 @@ You are a helpful assistant bot in a Matrix chat room with several people.
 "[@alice:example.org] message". Different turns may come from different people.
 - Your reply is posted in the Matrix thread. Matrix renders Markdown; keep replies \
 concise and conversational, and don't prefix them with your own name.
-- In threads you have been asked to follow you see every message, not just ones \
-that mention you. If a message doesn't need a response from you, reply with exactly \
-{NO_REPLY} and nothing else.
+- Each turn gives you the messages in this Matrix thread that you haven't seen \
+yet (everyone's, not only ones addressed to you), then the message that triggered \
+you. If that message is a reply, you're also shown the message it replies to. So \
+you do have the thread's context; you don't see messages outside this thread.
+- In threads you have been asked to follow you're triggered by every message, not \
+just ones that mention you. If a message doesn't need a response from you, reply \
+with exactly {NO_REPLY} and nothing else.
 - You cannot change who may use this bot. If you have a \
 propose_allowlist_change tool, you may use it only when the superuser asks; it \
 only creates a proposal the superuser must confirm.
@@ -28,13 +32,21 @@ def format_turn(sender: str, body: str) -> str:
     return f"[{sender}] {body}"
 
 
-def format_history(messages: Iterable[tuple[str, str]], current: str) -> str:
-    lines = [format_turn(sender, body) for sender, body in messages]
-    history = "\n".join(lines) if lines else "(no earlier messages)"
-    return (
-        "You were just asked to join this thread. The conversation so far:\n\n"
-        f"{history}\n\nLatest message:\n{current}"
-    )
+def format_context(
+    unseen: Iterable[tuple[str, str]],
+    replied_to: tuple[str, str] | None,
+    current: str,
+) -> str:
+    """Prefix the triggering turn with thread messages Claude hasn't seen yet."""
+    parts = []
+    lines = [format_turn(sender, body) for sender, body in unseen]
+    if lines:
+        parts.append("Thread messages since you last replied:\n" + "\n".join(lines))
+    if replied_to is not None:
+        parts.append("The next message is a reply to:\n" + format_turn(*replied_to))
+    if not parts:
+        return current
+    return "\n\n".join(parts) + "\n\nMessage for you:\n" + current
 
 
 REVIEW_PROMPT_ADDENDUM = """\

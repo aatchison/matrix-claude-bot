@@ -140,3 +140,20 @@ async def test_proposal_needs_encrypted_confirm_not_reaction(harness: Harness):
 
     await h.admin.send(room, "!confirm", thread_root=root)
     await wait_for(lambda: h.state.is_allowed("user", dave), what="proposal applied")
+
+
+async def test_mention_mid_thread_sees_earlier_discussion(harness: Harness):
+    h = harness
+    room = await encrypted_room_with_bot(h)
+    root = await h.admin.send(room, "docker-compose or kubernetes?")
+    await h.admin.send(room, "compose is fine", thread_root=root)
+    await h.admin.send(room, "kubernetes is better", thread_root=root)
+    await h.admin.send(room, "what's the difference?", thread_root=root, mentions=[h.bot_id])
+    reply = await h.reply(h.admin, room, root)
+    assert reply.body.startswith(f"echo: [{h.admin.user_id}] what's the difference?")
+    assert reply.body.endswith("(context: 3 earlier messages)")
+
+    await h.admin.send(room, "one more thing", thread_root=root)
+    await h.admin.send(room, "and again?", thread_root=root, mentions=[h.bot_id])
+    second = await h.reply(h.admin, room, root, count=2)
+    assert second.body.endswith("(context: 1 earlier messages)")

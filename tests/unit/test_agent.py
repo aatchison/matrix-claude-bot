@@ -21,7 +21,7 @@ from matrix_claude_bot.agent import (
     workdir_for,
 )
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.prompts import NO_REPLY, format_history, format_turn
+from matrix_claude_bot.prompts import NO_REPLY, format_context, format_turn
 from matrix_claude_bot.review import ReviewComment, ReviewDraft
 
 
@@ -113,11 +113,15 @@ def test_normalize_reply(text, expected):
     assert normalize_reply(text) == expected
 
 
-def test_format_history():
-    out = format_history([("@a:x", "first"), ("@b:x", "second")], format_turn("@a:x", "join"))
-    assert "[@a:x] first\n[@b:x] second" in out
-    assert out.endswith("[@a:x] join")
-    assert "(no earlier messages)" in format_history([], "now")
+def test_format_context():
+    current = format_turn("@a:x", "bot: thoughts?")
+    assert format_context([], None, current) == current
+    out = format_context([("@a:x", "first"), ("@b:x", "second")], None, current)
+    assert "Thread messages since you last replied:\n[@a:x] first\n[@b:x] second" in out
+    assert out.endswith("Message for you:\n[@a:x] bot: thoughts?")
+    replied = format_context([], ("@b:x", "k8s vs compose?"), current)
+    assert "reply to:\n[@b:x] k8s vs compose?" in replied
+    assert replied.splitlines()[-1] == current
 
 
 @pytest.mark.parametrize(

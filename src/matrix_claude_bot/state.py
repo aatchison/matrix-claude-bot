@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS proposals (event_id TEXT PRIMARY KEY, room_id TEXT NO
     target TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dms (room_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS thread_seen (thread_key TEXT PRIMARY KEY, event_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reviews (thread_key TEXT PRIMARY KEY, room_id TEXT NOT NULL,
     thread_root TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
     head_sha TEXT NOT NULL, checkout TEXT NOT NULL, draft_json TEXT, drafted_at REAL);
@@ -100,6 +101,19 @@ class State:
             "INSERT INTO sessions (thread_key, session_id) VALUES (?, ?) "
             "ON CONFLICT(thread_key) DO UPDATE SET session_id = excluded.session_id",
             (thread_key, session_id),
+        )
+
+    def get_seen(self, thread_key: str) -> str | None:
+        row = self._db.execute(
+            "SELECT event_id FROM thread_seen WHERE thread_key = ?", (thread_key,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_seen(self, thread_key: str, event_id: str) -> None:
+        self._db.execute(
+            "INSERT INTO thread_seen VALUES (?, ?) "
+            "ON CONFLICT(thread_key) DO UPDATE SET event_id = excluded.event_id",
+            (thread_key, event_id),
         )
 
     def follow(self, thread_key: str) -> None:

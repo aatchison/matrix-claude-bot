@@ -25,7 +25,7 @@ from nio import (
 from nio.api import RelationshipType
 
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.events import Event, Invite, Message
+from matrix_claude_bot.events import Event, HistoryItem, Invite, Message
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,9 @@ def to_message(room: MatrixRoom, event: RoomMessageText) -> Message | None:
     if relates.get("rel_type") == "m.replace":
         return None
     thread_root = relates.get("event_id") if relates.get("rel_type") == "m.thread" else None
+    reply_to = (relates.get("m.in_reply_to") or {}).get("event_id")
+    if relates.get("is_falling_back") or reply_to == thread_root:
+        reply_to = None  # thread fallback, not a real reply
     mentions = (content.get("m.mentions") or {}).get("user_ids") or []
     return Message(
         room_id=room.room_id,
@@ -107,6 +110,7 @@ def to_message(room: MatrixRoom, event: RoomMessageText) -> Message | None:
         mentions=tuple(m for m in mentions if isinstance(m, str)),
         encrypted=bool(event.decrypted),
         verified=bool(event.decrypted and event.verified),
+        reply_to=reply_to if isinstance(reply_to, str) else None,
     )
 
 
@@ -218,23 +222,25 @@ class NioChatClient:
             return self.client.decrypt_event(event)
         return event
 
-    async def thread_history(
-        self, room_id: str, root: str, limit: int = 50
-    ) -> list[tuple[str, str]]:
-        events: list[tuple[str, str]] = []
-        root_resp = await self.client.room_get_event(room_id, root)
-        if isinstance(root_resp, RoomGetEventResponse):
-            ev = self._plain(root_resp.event)
-            if isinstance(ev, RoomMessageText):
-                events.append((ev.sender, _strip_reply_fallback(ev.body)))
-        replies: list[tuple[str, str]] = []
+    async def get_message(self, room_id: str, event_id: str) -> HistoryItem | None:
+        resp = await self.client.room_get_event(room_id, event_id)
+        if not isinstance(resp, RoomGetEventResponse):
+            return None
+        ev = self._plain(resp.event)
+        if not isinstance(ev, RoomMessageText):
+            return None
+        return HistoryItem(ev.event_id, ev.sender, _strip_reply_fallback(ev.body))
+
+    async def thread_history(self, room_id: str, root: str, limit: int = 100) -> list[HistoryItem]:
+        """The thread root plus up to `limit` most recent thread messages, oldest first."""
+        replies: list[HistoryItem] = []
         async for raw in self.client.room_get_event_relations(
             room_id, root, rel_type=RelationshipType.thread, limit=limit
         ):
             ev = self._plain(raw)
             if isinstance(ev, RoomMessageText):
-                replies.append((ev.sender, _strip_reply_fallback(ev.body)))
+                replies.append(HistoryItem(ev.event_id, ev.sender, _strip_reply_fallback(ev.body)))
             if len(replies) >= limit:
                 break
-        events.extend(reversed(replies))
-        return events
+        root_item = await self.get_message(room_id, root)
+        return ([root_item] if root_item else []) + list(reversed(replies))

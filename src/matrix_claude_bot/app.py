@@ -22,6 +22,7 @@ from matrix_claude_bot.config import Config
 from matrix_claude_bot.events import (
     Action,
     Event,
+    HistoryItem,
     JoinRoom,
     PublishReview,
     RejectInvite,
@@ -30,7 +31,7 @@ from matrix_claude_bot.events import (
     RunReview,
 )
 from matrix_claude_bot.github import GitHubClient, GitHubError, NoAccess, NotFound
-from matrix_claude_bot.prompts import format_history, format_turn
+from matrix_claude_bot.prompts import format_context, format_turn
 from matrix_claude_bot.review import (
     PrRef,
     ReviewDraft,
@@ -49,6 +50,7 @@ from matrix_claude_bot.state import Proposal, ReviewRow, State, thread_key
 log = logging.getLogger(__name__)
 
 TYPING_REFRESH_S = 20
+HISTORY_LIMIT = 100
 
 
 class ChatClient(Protocol):
@@ -59,8 +61,9 @@ class ChatClient(Protocol):
     async def join(self, room_id: str) -> None: ...
     async def reject(self, room_id: str) -> None: ...
     async def thread_history(
-        self, room_id: str, root: str, limit: int = 50
-    ) -> list[tuple[str, str]]: ...
+        self, room_id: str, root: str, limit: int = 100
+    ) -> list[HistoryItem]: ...
+    async def get_message(self, room_id: str, event_id: str) -> HistoryItem | None: ...
 
 
 def proposal_text(action: str, kind: str, target: str) -> str:
@@ -89,6 +92,7 @@ class App:
         self._clock = clock
         self._github = github
         self._tasks: set[asyncio.Task[None]] = set()
+        self._thread_locks: dict[str, asyncio.Lock] = {}
 
     async def on_event(self, ev: Event) -> None:
         try:
@@ -143,14 +147,32 @@ class App:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    async def _context_prompt(self, a: RunAgent, key: str) -> str:
+        current = format_turn(a.sender, a.body)
+        unseen: list[HistoryItem] = []
+        if a.thread_root != a.event_id:
+            history = await self._chat.thread_history(a.room_id, a.thread_root, HISTORY_LIMIT)
+            ids = [h.event_id for h in history]
+            seen = self._state.get_seen(key)
+            start = ids.index(seen) + 1 if seen in ids else 0
+            end = ids.index(a.event_id) if a.event_id in ids else len(history)
+            unseen = [h for h in history[start:end] if h.sender != self._chat.user_id]
+        replied: tuple[str, str] | None = None
+        if a.reply_to and a.reply_to not in {h.event_id for h in unseen}:
+            target = await self._chat.get_message(a.room_id, a.reply_to)
+            if target is not None:
+                replied = (target.sender, target.body)
+        return format_context([(h.sender, h.body) for h in unseen], replied, current)
+
     async def _run_agent_inner(self, a: RunAgent) -> None:
         key = thread_key(a.room_id, a.thread_root)
-        prompt = format_turn(a.sender, a.body)
-        if a.backfill:
-            history = await self._chat.thread_history(a.room_id, a.thread_root)
-            if history and history[-1] == (a.sender, a.body):
-                history = history[:-1]
-            prompt = format_history(history, prompt)
+        # Build context and run under one lock so concurrent messages in a thread
+        # don't both claim the same unseen history.
+        async with self._thread_locks.setdefault(key, asyncio.Lock()):
+            await self._run_agent_locked(a, key)
+
+    async def _run_agent_locked(self, a: RunAgent, key: str) -> None:
+        prompt = await self._context_prompt(a, key)
         review = self._state.get_review(key)
         request = AgentRequest(
             thread_key=key,
@@ -161,6 +183,8 @@ class App:
             review=review is not None,
         )
         result = await self._dispatch(request, a.room_id)
+        if a.event_id:
+            self._state.set_seen(key, a.event_id)
         await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)
 
     async def _dispatch(self, request: AgentRequest, room_id: str) -> AgentResult:
