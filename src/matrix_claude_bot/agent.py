@@ -158,8 +158,8 @@ class ClaudeRunner:
             @tool(
                 "propose_allowlist_change",
                 "Propose adding or removing a Matrix user (@user:server) or room "
-                "(!room:server) on the bot's allowlist. The superuser must confirm "
-                "with a ✅ reaction before anything changes.",
+                "(!room:server) on the bot's allowlist. The superuser must reply "
+                "!confirm before anything changes.",
                 {"action": str, "kind": str, "target": str},
             )
             async def propose(args: dict[str, Any]) -> dict[str, Any]:
@@ -167,7 +167,7 @@ class ClaudeRunner:
                 if isinstance(parsed, str):
                     return {"content": [{"type": "text", "text": parsed}], "is_error": True}
                 sink.append(parsed)
-                text = "Proposal recorded; it will be posted for the superuser to confirm with ✅."
+                text = "Proposal recorded; it will be posted for the superuser to !confirm."
                 return {"content": [{"type": "text", "text": text}]}
 
             mcp_servers["admin"] = create_sdk_mcp_server("admin", tools=[propose])

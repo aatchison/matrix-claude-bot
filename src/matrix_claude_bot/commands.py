@@ -8,12 +8,14 @@ from typing import Literal
 
 from matrix_claude_bot.state import Kind, State
 
-CommandAction = Literal["allow", "deny", "allowlist", "proposals"]
+CommandAction = Literal["allow", "deny", "allowlist", "proposals", "confirm", "cancel"]
 
 USAGE = (
     "Usage: `!allow user|room <id>`, `!deny user|room <id>` "
-    "(room id may be `here`), `!allowlist`, `!proposals`"
+    "(room id may be `here`), `!allowlist`, `!proposals`, "
+    "and `!confirm` / `!cancel` in a proposal's thread"
 )
+NO_THREAD_PROPOSALS = "No pending proposals in this thread."
 USER_RE = re.compile(r"^@[^:\s]+:\S+$")
 ROOM_RE = re.compile(r"^![^:\s]+:\S+$")
 
@@ -38,7 +40,7 @@ def parse_command(body: str) -> Command | None:
         return None
     parts = body.split()
     name = parts[0][1:].lower()
-    if name in ("allowlist", "proposals") and len(parts) == 1:
+    if name in ("allowlist", "proposals", "confirm", "cancel") and len(parts) == 1:
         return Command(name)  # type: ignore[arg-type]
     if name in ("allow", "deny") and len(parts) == 3:
         kind, target = parts[1].lower(), parts[2]
@@ -64,7 +66,14 @@ def apply_change(state: State, action: str, kind: Kind, target: str, superuser: 
 
 
 def execute_command(
-    cmd: Command, *, state: State, room_id: str, superuser: str, now: float, ttl_s: int
+    cmd: Command,
+    *,
+    state: State,
+    room_id: str,
+    thread_root: str,
+    superuser: str,
+    now: float,
+    ttl_s: int,
 ) -> str:
     if cmd.action == "allowlist":
         lists = state.allowlist()
@@ -78,6 +87,18 @@ def execute_command(
         return "\n".join(
             f"- `{format_change(p.action, p.kind, p.target)}` (in {p.room_id})" for p in pending
         )
+    if cmd.action in ("confirm", "cancel"):
+        pending = state.pending_in_thread(room_id, thread_root, now, ttl_s)
+        if not pending:
+            return NO_THREAD_PROPOSALS
+        lines = []
+        for p in pending:
+            state.take_proposal(p.event_id, now, ttl_s)
+            if cmd.action == "confirm":
+                lines.append(apply_change(state, p.action, p.kind, p.target, superuser))
+            else:
+                lines.append(f"Cancelled `{format_change(p.action, p.kind, p.target)}`")
+        return "\n".join(lines)
     assert cmd.kind is not None and cmd.target is not None
     target = room_id if cmd.target == "here" else cmd.target
     return apply_change(state, cmd.action, cmd.kind, target, superuser)

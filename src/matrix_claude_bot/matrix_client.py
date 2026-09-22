@@ -17,7 +17,6 @@ from nio import (
     JoinResponse,
     MatrixRoom,
     MegolmEvent,
-    ReactionEvent,
     RoomGetEventResponse,
     RoomMessageText,
     RoomSendResponse,
@@ -26,7 +25,7 @@ from nio import (
 from nio.api import RelationshipType
 
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.events import Event, Invite, Message, Reaction
+from matrix_claude_bot.events import Event, Invite, Message
 
 log = logging.getLogger(__name__)
 
@@ -92,10 +91,6 @@ def _strip_reply_fallback(body: str) -> str:
     return "\n".join(lines[i:]).lstrip("\n")
 
 
-def is_dm(room: MatrixRoom) -> bool:
-    return room.member_count == 2
-
-
 def to_message(room: MatrixRoom, event: RoomMessageText) -> Message | None:
     content = event.source.get("content", {})
     relates = content.get("m.relates_to") or {}
@@ -112,26 +107,14 @@ def to_message(room: MatrixRoom, event: RoomMessageText) -> Message | None:
         mentions=tuple(m for m in mentions if isinstance(m, str)),
         encrypted=bool(event.decrypted),
         verified=bool(event.decrypted and event.verified),
-        is_dm=is_dm(room),
-    )
-
-
-def to_reaction(room: MatrixRoom, event: ReactionEvent) -> Reaction:
-    return Reaction(
-        room_id=room.room_id,
-        event_id=event.event_id,
-        sender=event.sender,
-        relates_to=event.reacts_to,
-        key=event.key,
-        encrypted=bool(event.decrypted),
-        verified=bool(event.decrypted and event.verified),
     )
 
 
 def to_invite(room: MatrixRoom, event: InviteMemberEvent, bot_user_id: str) -> Invite | None:
     if event.state_key != bot_user_id or event.membership != "invite":
         return None
-    return Invite(room_id=room.room_id, inviter=event.sender)
+    is_direct = bool(event.content.get("is_direct"))
+    return Invite(room_id=room.room_id, inviter=event.sender, is_direct=is_direct)
 
 
 def render_reply(text: str, thread_root: str) -> dict:
@@ -187,9 +170,6 @@ class NioChatClient:
             if msg is not None:
                 await on_event(msg)
 
-        async def on_reaction(room: MatrixRoom, event: ReactionEvent) -> None:
-            await on_event(to_reaction(room, event))
-
         async def on_invite(room: MatrixRoom, event: InviteMemberEvent) -> None:
             invite = to_invite(room, event, self.user_id)
             if invite is not None:
@@ -201,7 +181,6 @@ class NioChatClient:
             )
 
         self.client.add_event_callback(on_text, RoomMessageText)
-        self.client.add_event_callback(on_reaction, ReactionEvent)
         self.client.add_event_callback(on_invite, InviteMemberEvent)
         self.client.add_event_callback(on_undecryptable, MegolmEvent)
         await self.client.sync_forever(timeout=30000, full_state=False)

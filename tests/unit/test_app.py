@@ -6,7 +6,7 @@ from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import AgentResult, Dispatcher, EchoRunner, ProposedChange
 from matrix_claude_bot.app import App, proposal_text
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.events import Invite, Message, Reaction
+from matrix_claude_bot.events import Invite, Message
 from matrix_claude_bot.router import Router
 from matrix_claude_bot.state import State, thread_key
 
@@ -53,7 +53,7 @@ _n = iter(range(10**6))
 
 
 def msg(body, sender="@alice:x", thread=None, ver=False):
-    return Message(ROOM, f"$m{next(_n)}", sender, body, thread, (), True, ver, False)
+    return Message(ROOM, f"$m{next(_n)}", sender, body, thread, (), True, ver)
 
 
 @pytest.fixture
@@ -128,11 +128,12 @@ async def test_join_backfills_history_without_duplicating_current(setup):
 
 async def test_superuser_proposal_is_posted_and_confirmable(setup):
     app, state, chat, _ = setup()
-    await send(app, msg("@bot:x please propose allow user @dave:x", sender=SU, ver=True))
+    ev = msg("@bot:x please propose allow user @dave:x", sender=SU, ver=True)
+    await send(app, ev)
     posted = [s for s in chat.sent if s[2].startswith("Proposed:")]
-    assert posted == [(ROOM, posted[0][1], proposal_text("allow", "user", "@dave:x"))]
-    proposal_event = f"$sent{chat.sent.index(posted[0]) + 1}"
-    await send(app, Reaction(ROOM, "$react", SU, proposal_event, "✅", True, True))
+    assert posted == [(ROOM, ev.event_id, proposal_text("allow", "user", "@dave:x"))]
+    assert not state.is_allowed("user", "@dave:x")
+    await send(app, msg("!confirm", sender=SU, thread=ev.event_id, ver=True))
     assert state.is_allowed("user", "@dave:x")
     assert "Allowed user @dave:x" in chat.sent[-1][2]
 

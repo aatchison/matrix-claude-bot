@@ -35,7 +35,10 @@ class ChatClient(Protocol):
 
 
 def proposal_text(action: str, kind: str, target: str) -> str:
-    return f"Proposed: `{format_change(action, kind, target)}` — react ✅ to apply."
+    return (
+        f"Proposed: `{format_change(action, kind, target)}`. "
+        "Reply `!confirm` in this thread to apply it, or `!cancel`."
+    )
 
 
 class App:
