@@ -82,3 +82,26 @@ def test_pending_proposals_excludes_expired(state):
 def test_mark_processed(state):
     assert state.mark_processed("$e") is True
     assert state.mark_processed("$e") is False
+
+
+def test_reviews(state):
+    key = thread_key("!r:x", "$root")
+    assert not state.is_review_thread(key)
+    state.start_review(key, "!r:x", "$root", "acme", "w", 7, "sha1", "/w/pr-7")
+    row = state.get_review(key)
+    assert (row.owner, row.repo, row.number, row.head_sha, row.draft_json) == (
+        "acme",
+        "w",
+        7,
+        "sha1",
+        None,
+    )
+    assert state.pending_draft(key, now=10, ttl_s=60) is None
+    state.set_draft(key, "{}", now=10)
+    assert state.pending_draft(key, now=20, ttl_s=60).draft_json == "{}"
+    assert state.pending_draft(key, now=100, ttl_s=60) is None
+    assert state.clear_draft(key) is True
+    assert state.clear_draft(key) is False
+    assert state.is_review_thread(key)
+    state.start_review(key, "!r:x", "$root", "acme", "w", 7, "sha2", "/w/pr-7")
+    assert state.get_review(key).head_sha == "sha2"

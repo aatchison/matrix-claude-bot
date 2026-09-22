@@ -47,3 +47,17 @@ def test_bad_agent_and_user_ids_rejected():
         load_config({**BASE, "AGENT": "gpt", "SUPERUSER": "admin"})
     assert "AGENT" in str(err.value)
     assert "SUPERUSER" in str(err.value)
+
+
+def test_github_config():
+    cfg = load_config(BASE)
+    assert not cfg.github_enabled
+    cfg = load_config(
+        {**BASE, "GITHUB_APP_ID": "42", "GITHUB_API": "http://fake/", "REVIEW_TIMEOUT_S": "60"}
+    )
+    assert cfg.github_enabled and cfg.github_app_id == 42
+    assert cfg.github_api == "http://fake"
+    assert cfg.github_app_key_path == Path("/data/github-app.pem")
+    assert cfg.review_timeout_s == 60
+    with pytest.raises(ConfigError, match="GITHUB_APP_ID"):
+        load_config({**BASE, "GITHUB_APP_ID": "abc"})

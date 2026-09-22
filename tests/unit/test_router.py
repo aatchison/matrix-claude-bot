@@ -1,17 +1,26 @@
 import pytest
 
 from matrix_claude_bot.access import Access
-from matrix_claude_bot.commands import NO_THREAD_PROPOSALS
+from matrix_claude_bot.commands import CANCELLED_REVIEW, NO_THREAD_PROPOSALS
 from matrix_claude_bot.config import Config
 from matrix_claude_bot.events import (
     Invite,
     JoinRoom,
     Message,
+    PublishReview,
     RejectInvite,
     Reply,
     RunAgent,
+    RunReview,
 )
-from matrix_claude_bot.router import LEFT_THREAD, NEED_ENCRYPTION, NEED_VERIFIED, Router
+from matrix_claude_bot.router import (
+    LEFT_THREAD,
+    NEED_ENCRYPTION,
+    NEED_VERIFIED,
+    REVIEW_USAGE,
+    REVIEWS_OFF,
+    Router,
+)
 from matrix_claude_bot.state import Proposal, State, thread_key
 
 BOT = "@bot:x"
@@ -262,3 +271,101 @@ def test_expired_proposal_not_confirmable(state):
     [reply] = r.handle(su_msg("!confirm", thread="$root"))
     assert reply.text == NO_THREAD_PROPOSALS
     assert not state.is_allowed("user", "@dave:x")
+
+
+# reviews
+
+GH_CFG = Config(
+    homeserver="http://hs",
+    bot_user_id=BOT,
+    bot_display_name="Talos",
+    superuser=SU,
+    github_app_id=42,
+)
+
+
+@pytest.fixture
+def gh_router(state):
+    return Router(GH_CFG, state, Access(state, SU), clock=lambda: 1000.0)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Talos review acme/widgets#7",
+        "@bot:x: review https://github.com/acme/widgets/pull/7",
+        "talos, Review acme/widgets#7",
+    ],
+)
+def test_review_trigger(gh_router, allowed_room, body):
+    ev = msg(body)
+    [action] = gh_router.handle(ev)
+    assert action == RunReview(ROOM, ev.event_id, ev.sender, "acme", "widgets", 7, False)
+
+
+def test_review_in_thread_uses_thread_root(gh_router, allowed_room):
+    [action] = gh_router.handle(su_msg("Talos review acme/widgets#7", thread="$root"))
+    assert action.thread_root == "$root" and action.superuser is True
+
+
+def test_review_bad_ref_gets_usage(gh_router, allowed_room):
+    [reply] = gh_router.handle(msg("Talos review something"))
+    assert reply.text == REVIEW_USAGE
+
+
+def test_review_without_github_configured(router, allowed_room):
+    [reply] = router.handle(msg("Talos review acme/widgets#7"))
+    assert reply.text == REVIEWS_OFF
+
+
+def test_review_needs_room_access(gh_router):
+    assert gh_router.handle(msg("Talos review acme/widgets#7")) == []
+
+
+def test_review_word_mid_sentence_is_normal_message(gh_router, allowed_room):
+    [action] = gh_router.handle(msg("can Talos review acme/widgets#7?"))
+    assert isinstance(action, RunAgent)
+
+
+@pytest.fixture
+def pending_review(state):
+    key = thread_key(ROOM, "$root")
+    state.start_review(key, ROOM, "$root", "acme", "widgets", 7, "a" * 40, "/w/pr-7")
+    state.set_draft(key, '{"summary": "s", "comments": []}', now=990.0)
+    return key
+
+
+def test_confirm_publishes_pending_review(gh_router, pending_review):
+    assert gh_router.handle(su_msg("!confirm", thread="$root")) == [PublishReview(ROOM, "$root")]
+
+
+def test_confirm_publishes_review_and_applies_proposals(gh_router, state, pending_review):
+    state.add_proposal(Proposal("$p", ROOM, "$root", "allow", "user", "@dave:x", 995.0))
+    actions = gh_router.handle(su_msg("!confirm", thread="$root"))
+    assert "Allowed user @dave:x" in actions[0].text
+    assert actions[1] == PublishReview(ROOM, "$root")
+
+
+def test_confirm_with_expired_draft_does_not_publish(state, pending_review):
+    r = Router(GH_CFG, state, Access(state, SU), clock=lambda: 1e9)
+    [reply] = r.handle(su_msg("!confirm", thread="$root"))
+    assert reply.text == NO_THREAD_PROPOSALS
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        msg("!confirm", sender="@mallory:x", thread="$root", ver=True),
+        msg("!confirm", sender=SU, thread="$root", ver=False),
+        msg("!confirm", sender=SU, thread="$root", enc=False, ver=True),
+    ],
+)
+def test_untrusted_confirm_never_publishes(gh_router, pending_review, event):
+    assert not any(isinstance(a, PublishReview) for a in gh_router.handle(event))
+
+
+def test_cancel_clears_draft(gh_router, state, pending_review):
+    [reply] = gh_router.handle(su_msg("!cancel", thread="$root"))
+    assert reply.text == CANCELLED_REVIEW
+    assert state.pending_draft(pending_review, 1000.0, 86400) is None
+    assert state.is_review_thread(pending_review)

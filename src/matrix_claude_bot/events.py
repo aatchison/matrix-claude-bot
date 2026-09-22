@@ -54,4 +54,21 @@ class RunAgent:
     backfill: bool = False
 
 
-Action = Reply | JoinRoom | RejectInvite | RunAgent
+@dataclass(frozen=True)
+class RunReview:
+    room_id: str
+    thread_root: str
+    sender: str
+    owner: str
+    repo: str
+    number: int
+    superuser: bool
+
+
+@dataclass(frozen=True)
+class PublishReview:
+    room_id: str
+    thread_root: str
+
+
+Action = Reply | JoinRoom | RejectInvite | RunAgent | RunReview | PublishReview

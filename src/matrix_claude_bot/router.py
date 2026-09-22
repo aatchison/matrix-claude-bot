@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from matrix_claude_bot.access import Access
 from matrix_claude_bot.commands import (
+    NO_THREAD_PROPOSALS,
     CommandError,
     execute_command,
     is_command,
@@ -20,15 +21,20 @@ from matrix_claude_bot.events import (
     Invite,
     JoinRoom,
     Message,
+    PublishReview,
     RejectInvite,
     Reply,
     RunAgent,
+    RunReview,
 )
+from matrix_claude_bot.review import parse_pr_ref
 from matrix_claude_bot.state import State, thread_key
 
 NEED_ENCRYPTION = "Admin commands only work in encrypted rooms."
 NEED_VERIFIED = "Admin commands need a verified device."
 LEFT_THREAD = "Okay, I've stopped following this thread. Mention me if you need me."
+REVIEW_USAGE = "Usage: `review owner/repo#123` or `review https://github.com/owner/repo/pull/123`"
+REVIEWS_OFF = "GitHub reviews aren't configured on this bot."
 
 
 class Router:
@@ -77,7 +83,9 @@ class Router:
         superuser = self._access.is_trusted_superuser(
             ev.sender, encrypted=ev.encrypted, verified=ev.verified
         )
-        word = self._leading_word(ev.body) if mentioned else None
+        word, rest = self._leading_command(ev.body) if mentioned else (None, "")
+        if word == "review":
+            return [self._review(ev, root, rest, superuser)]
         if word == "join":
             self._state.follow(key)
             return [
@@ -89,6 +97,14 @@ class Router:
             self._state.unfollow(key)
             return [Reply(ev.room_id, root, LEFT_THREAD)]
         return [RunAgent(ev.room_id, root, ev.sender, ev.body, superuser)]
+
+    def _review(self, ev: Message, root: str, rest: str, superuser: bool) -> Action:
+        if not self._cfg.github_enabled:
+            return Reply(ev.room_id, root, REVIEWS_OFF)
+        ref = parse_pr_ref(rest)
+        if ref is None:
+            return Reply(ev.room_id, root, REVIEW_USAGE)
+        return RunReview(ev.room_id, root, ev.sender, ref.owner, ref.repo, ref.number, superuser)
 
     def _command(self, ev: Message, root: str) -> list[Action]:
         if not self._access.is_superuser(ev.sender):
@@ -111,14 +127,28 @@ class Router:
             now=self._clock(),
             ttl_s=self._cfg.proposal_ttl_s,
         )
-        return [Reply(ev.room_id, root, text)]
+        actions: list[Action] = [Reply(ev.room_id, root, text)]
+        key = thread_key(ev.room_id, root)
+        if cmd.action == "confirm" and self._state.pending_draft(
+            key, self._clock(), self._cfg.proposal_ttl_s
+        ):
+            if text == NO_THREAD_PROPOSALS:
+                actions = []
+            actions.append(PublishReview(ev.room_id, root))
+        return actions
 
     def _is_mentioned(self, ev: Message) -> bool:
         return self._cfg.bot_user_id in ev.mentions or bool(self._mention_re.search(ev.body))
 
-    def _leading_word(self, body: str) -> str | None:
+    def _leading_command(self, body: str) -> tuple[str | None, str]:
         match = self._leading_re.match(body)
         if not match:
-            return None
-        rest = body[match.end() :].strip().lower().rstrip(".!")
-        return rest if rest in ("join", "leave") else None
+            return None, ""
+        rest = body[match.end() :].strip()
+        word, _, arg = rest.partition(" ")
+        word = word.lower().rstrip(".!:")
+        if word == "review":
+            return "review", arg.strip()
+        if word in ("join", "leave") and not arg.strip():
+            return word, ""
+        return None, ""
