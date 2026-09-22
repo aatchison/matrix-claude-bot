@@ -1,7 +1,7 @@
 # matrix-claude-bot — Milestone 2 design: GitHub PR reviews
 
 Date: 2026-09-22
-Status: draft, pending review
+Status: approved 2026-09-22
 Builds on: `2026-09-22-matrix-claude-bot-design.md` (M1)
 
 ## Goal
@@ -112,7 +112,7 @@ answer calls `submit_review` again, the new draft replaces the pending one.
 | `events.py` | New actions: `RunReview(room_id, thread_root, sender, owner, repo, number)` and `PublishReview(room_id, thread_root)`. |
 | `router.py` | Detect the `review <ref>` leading word; mark the thread as a review thread; return `PublishReview` on a trusted `!confirm` when the thread has a pending review. |
 | `commands.py` | `!confirm` / `!cancel` also cover the thread's pending review. |
-| `state.py` | Tables `review_threads(thread_key)` and `pending_reviews(room_id, thread_root, owner, repo, number, head_sha, body, comments_json, created_at)`, with the same 24h TTL as proposals. |
+| `state.py` | One `reviews` table keyed by thread: `(thread_key, room_id, thread_root, owner, repo, number, head_sha, checkout, draft_json, drafted_at)`. A row existing makes the thread a review thread. A non-null, unexpired `draft_json` is the pending review (24h TTL, like proposals). A new `review` request in the same thread replaces the row. |
 | `agent.py` | `AgentRequest.review: bool`. Review runs get tools `Read`, `Glob`, `Grep` plus the `submit_review` MCP tool and no web tools. The result carries an optional `ReviewDraft`. |
 | `app.py` | Run `RunReview` (prepare the workspace, then dispatch) and `PublishReview`. |
 | `config.py` | `GITHUB_APP_ID`, `GITHUB_APP_KEY_PATH` (default `/data/github-app.pem`), `GITHUB_API` (default `https://api.github.com`, overridable for tests), `REVIEW_TIMEOUT_S` (600), `REVIEW_MAX_TURNS` (40), `REVIEW_MAX_DIFF_BYTES` (400000). GitHub features are off if `GITHUB_APP_ID` is unset. |
