@@ -36,7 +36,24 @@ CREATE TABLE IF NOT EXISTS proposals (event_id TEXT PRIMARY KEY, room_id TEXT NO
     target TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dms (room_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS reviews (thread_key TEXT PRIMARY KEY, room_id TEXT NOT NULL,
+    thread_root TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL, checkout TEXT NOT NULL, draft_json TEXT, drafted_at REAL);
 """
+
+
+@dataclass(frozen=True)
+class ReviewRow:
+    thread_key: str
+    room_id: str
+    thread_root: str
+    owner: str
+    repo: str
+    number: int
+    head_sha: str
+    checkout: str
+    draft_json: str | None
+    drafted_at: float | None
 
 
 class State:
@@ -136,6 +153,52 @@ class State:
         return (
             self._db.execute("SELECT 1 FROM dms WHERE room_id = ?", (room_id,)).fetchone()
             is not None
+        )
+
+    def start_review(
+        self,
+        thread_key: str,
+        room_id: str,
+        thread_root: str,
+        owner: str,
+        repo: str,
+        number: int,
+        head_sha: str,
+        checkout: str,
+    ) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+            (thread_key, room_id, thread_root, owner, repo, number, head_sha, checkout),
+        )
+
+    def get_review(self, thread_key: str) -> ReviewRow | None:
+        row = self._db.execute(
+            "SELECT * FROM reviews WHERE thread_key = ?", (thread_key,)
+        ).fetchone()
+        return ReviewRow(*row) if row else None
+
+    def is_review_thread(self, thread_key: str) -> bool:
+        return self.get_review(thread_key) is not None
+
+    def set_draft(self, thread_key: str, draft_json: str, now: float) -> None:
+        self._db.execute(
+            "UPDATE reviews SET draft_json = ?, drafted_at = ? WHERE thread_key = ?",
+            (draft_json, now, thread_key),
+        )
+
+    def pending_draft(self, thread_key: str, now: float, ttl_s: int) -> ReviewRow | None:
+        review = self.get_review(thread_key)
+        if review is None or review.draft_json is None or review.drafted_at is None:
+            return None
+        if now - review.drafted_at > ttl_s:
+            return None
+        return review
+
+    def clear_draft(self, thread_key: str) -> bool:
+        return self._changed(
+            "UPDATE reviews SET draft_json = NULL, drafted_at = NULL "
+            "WHERE thread_key = ? AND draft_json IS NOT NULL",
+            (thread_key,),
         )
 
     def mark_processed(self, event_id: str) -> bool:

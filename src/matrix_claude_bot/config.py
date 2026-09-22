@@ -27,6 +27,17 @@ class Config:
     run_timeout_s: int = 300
     max_turns: int = 30
     proposal_ttl_s: int = 86400
+    github_app_id: int | None = None
+    github_app_key_path: Path = Path("/data/github-app.pem")
+    github_api: str = "https://api.github.com"
+    github_git_base: str = "https://github.com"
+    review_timeout_s: int = 600
+    review_max_turns: int = 40
+    review_max_diff_bytes: int = 400_000
+
+    @property
+    def github_enabled(self) -> bool:
+        return self.github_app_id is not None
 
     @property
     def credentials_path(self) -> Path:
@@ -52,6 +63,10 @@ _INTS = {
     "RUN_TIMEOUT_S": "run_timeout_s",
     "MAX_TURNS": "max_turns",
     "PROPOSAL_TTL_S": "proposal_ttl_s",
+    "GITHUB_APP_ID": "github_app_id",
+    "REVIEW_TIMEOUT_S": "review_timeout_s",
+    "REVIEW_MAX_TURNS": "review_max_turns",
+    "REVIEW_MAX_DIFF_BYTES": "review_max_diff_bytes",
 }
 
 
@@ -77,6 +92,11 @@ def load_config(env: Mapping[str, str]) -> Config:
         kwargs["data_dir"] = Path(env["DATA_DIR"])
     if "WORK_DIR" in env:
         kwargs["work_dir"] = Path(env["WORK_DIR"])
+    if "GITHUB_APP_KEY_PATH" in env:
+        kwargs["github_app_key_path"] = Path(env["GITHUB_APP_KEY_PATH"])
+    for var, field in (("GITHUB_API", "github_api"), ("GITHUB_GIT_BASE", "github_git_base")):
+        if env.get(var):
+            kwargs[field] = env[var].rstrip("/")
     agent = env.get("AGENT", "claude")
     if agent in ("claude", "echo"):
         kwargs["agent"] = agent

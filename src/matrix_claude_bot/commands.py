@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from matrix_claude_bot.state import Kind, State
+from matrix_claude_bot.state import Kind, State, thread_key
 
 CommandAction = Literal["allow", "deny", "allowlist", "proposals", "confirm", "cancel"]
 
@@ -16,6 +16,7 @@ USAGE = (
     "and `!confirm` / `!cancel` in a proposal's thread"
 )
 NO_THREAD_PROPOSALS = "No pending proposals in this thread."
+CANCELLED_REVIEW = "Cancelled the pending review; nothing was posted to GitHub."
 USER_RE = re.compile(r"^@[^:\s]+:\S+$")
 ROOM_RE = re.compile(r"^![^:\s]+:\S+$")
 
@@ -89,9 +90,10 @@ def execute_command(
         )
     if cmd.action in ("confirm", "cancel"):
         pending = state.pending_in_thread(room_id, thread_root, now, ttl_s)
+        cleared = cmd.action == "cancel" and state.clear_draft(thread_key(room_id, thread_root))
         if not pending:
-            return NO_THREAD_PROPOSALS
-        lines = []
+            return CANCELLED_REVIEW if cleared else NO_THREAD_PROPOSALS
+        lines = [CANCELLED_REVIEW] if cleared else []
         for p in pending:
             state.take_proposal(p.event_id, now, ttl_s)
             if cmd.action == "confirm":
