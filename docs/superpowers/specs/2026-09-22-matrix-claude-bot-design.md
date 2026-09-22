@@ -182,9 +182,11 @@ counts as processed, so it isn't retried in a loop.
 
 ## Container and deployment
 
-- Base image: `python:3.12-slim` (python-olm build and wheel support on
-  newer Pythons is unreliable), with libolm, `matrix-nio[e2e]`,
-  `claude-agent-sdk`, pinned Claude Code CLI, and matrix-commander.
+- Base image: `python:3.12-slim`, with `matrix-nio[e2e]`,
+  `claude-agent-sdk` (which bundles a pinned Claude Code CLI), and
+  matrix-commander. matrix-nio 0.26+ uses vodozemac (Rust, prebuilt
+  wheels) instead of libolm, so no C library is needed. 3.12 is kept as a
+  conservative pin.
 - Runs as non-root user `bot`.
 - Volumes: `data` → `/data` (credentials, E2EE store, state DB),
   `claude-home` → `/home/bot/.claude` (session files, so resume survives
