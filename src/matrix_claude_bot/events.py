@@ -15,6 +15,14 @@ class Message:
     mentions: tuple[str, ...] = ()
     encrypted: bool = False
     verified: bool = False
+    reply_to: str | None = None
+
+
+@dataclass(frozen=True)
+class HistoryItem:
+    event_id: str
+    sender: str
+    body: str
 
 
 @dataclass(frozen=True)
@@ -51,7 +59,8 @@ class RunAgent:
     sender: str
     body: str
     superuser: bool
-    backfill: bool = False
+    event_id: str = ""
+    reply_to: str | None = None
 
 
 @dataclass(frozen=True)

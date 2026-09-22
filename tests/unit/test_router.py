@@ -160,7 +160,9 @@ def test_unmentioned_message_ignored(router, allowed_room):
 )
 def test_mention_triggers_agent(router, allowed_room, body, mentions):
     ev = msg(body, mentions=mentions)
-    assert router.handle(ev) == [RunAgent(ROOM, ev.event_id, ev.sender, body, False)]
+    assert router.handle(ev) == [
+        RunAgent(ROOM, ev.event_id, ev.sender, body, False, event_id=ev.event_id)
+    ]
 
 
 def test_name_inside_word_is_not_mention(router, allowed_room):
@@ -193,17 +195,17 @@ def test_superuser_flag_requires_trusted_event(router):
 # join / leave / follow
 
 
-def test_join_follows_thread_and_backfills(router, state, allowed_room):
+def test_join_follows_thread(router, state, allowed_room):
     ev = msg("Talos: join", thread="$root")
     [action] = router.handle(ev)
-    assert action == RunAgent(ROOM, "$root", ev.sender, ev.body, False, backfill=True)
+    assert action == RunAgent(ROOM, "$root", ev.sender, ev.body, False, event_id=ev.event_id)
     assert state.is_followed(thread_key(ROOM, "$root"))
 
 
 def test_followed_thread_triggers_without_mention(router, state, allowed_room):
     state.follow(thread_key(ROOM, "$root"))
     [action] = router.handle(msg("unmentioned", thread="$root"))
-    assert isinstance(action, RunAgent) and action.backfill is False
+    assert isinstance(action, RunAgent)
 
 
 def test_leave_unfollows(router, state, allowed_room):
@@ -216,7 +218,7 @@ def test_leave_unfollows(router, state, allowed_room):
 
 def test_join_mid_sentence_is_a_normal_message(router, state, allowed_room):
     [action] = router.handle(msg("should Talos join us?", thread="$root"))
-    assert action.backfill is False
+    assert isinstance(action, RunAgent)
     assert not state.is_followed(thread_key(ROOM, "$root"))
 
 
@@ -369,3 +371,9 @@ def test_cancel_clears_draft(gh_router, state, pending_review):
     assert reply.text == CANCELLED_REVIEW
     assert state.pending_draft(pending_review, 1000.0, 86400) is None
     assert state.is_review_thread(pending_review)
+
+
+def test_reply_to_is_passed_through(router, allowed_room):
+    ev = Message(ROOM, "$e-reply", "@alice:x", "Talos: this?", "$root", (), True, False, "$q")
+    [action] = router.handle(ev)
+    assert action.reply_to == "$q" and action.event_id == "$e-reply"

@@ -6,7 +6,7 @@ from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import AgentResult, Dispatcher, EchoRunner, ProposedChange
 from matrix_claude_bot.app import App, proposal_text
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.events import Invite, Message
+from matrix_claude_bot.events import HistoryItem, Invite, Message
 from matrix_claude_bot.router import Router
 from matrix_claude_bot.state import State, thread_key
 
@@ -22,6 +22,7 @@ class FakeChat:
         self.rejected: list[str] = []
         self.typing: list[bool] = []
         self.history = history or []
+        self.extra: dict = {}
 
     async def send_reply(self, room_id, thread_root, text):
         self.sent.append((room_id, thread_root, text))
@@ -36,8 +37,11 @@ class FakeChat:
     async def reject(self, room_id):
         self.rejected.append(room_id)
 
-    async def thread_history(self, room_id, root, limit=50):
-        return self.history
+    async def thread_history(self, room_id, root, limit=100):
+        return list(self.history)
+
+    async def get_message(self, room_id, event_id):
+        return next((h for h in self.history if h.event_id == event_id), self.extra.get(event_id))
 
 
 class RecordingRunner(EchoRunner):
@@ -116,10 +120,75 @@ async def test_error_is_reported(setup):
     assert chat.sent[0][2] == "⚠️ run failed: timeout"
 
 
-async def test_join_backfills_history_without_duplicating_current(setup):
-    history = [("@alice:x", "root question"), ("@bob:x", "an answer"), ("@alice:x", "@bot:x join")]
+def h(event_id, sender, body):
+    return HistoryItem(event_id, sender, body)
+
+
+def tmsg(event_id, body, sender="@alice:x", thread="$root", reply_to=None):
+    return Message(ROOM, event_id, sender, body, thread, (), True, False, reply_to)
+
+
+async def test_first_mention_in_thread_gets_whole_thread(setup):
+    history = [
+        h("$root", "@alice:x", "compose or kubernetes?"),
+        h("$1", "@bob:x", "kubernetes is better"),
+        h("$2", "@alice:x", "@bot:x what's the difference?"),
+    ]
     app, state, chat, runner = setup(history=history)
-    await send(app, msg("@bot:x join", thread="$root"))
+    await send(app, tmsg("$2", "@bot:x what's the difference?"))
+    prompt = runner.requests[0].prompt
+    assert "[@alice:x] compose or kubernetes?\n[@bob:x] kubernetes is better" in prompt
+    assert prompt.count("what's the difference") == 1
+    assert prompt.endswith("Message for you:\n[@alice:x] @bot:x what's the difference?")
+    assert state.get_seen(thread_key(ROOM, "$root")) == "$2"
+
+
+async def test_later_mention_gets_only_unseen_and_skips_bot(setup):
+    history = [
+        h("$root", "@alice:x", "q"),
+        h("$1", "@alice:x", "@bot:x first"),
+        h("$b1", BOT, "bot answer"),
+        h("$2", "@bob:x", "side comment"),
+        h("$3", "@alice:x", "@bot:x again"),
+    ]
+    app, state, chat, runner = setup(history=history)
+    state.set_seen(thread_key(ROOM, "$root"), "$1")
+    await send(app, tmsg("$3", "@bot:x again"))
+    prompt = runner.requests[0].prompt
+    assert "[@bob:x] side comment" in prompt
+    assert "[@alice:x] q" not in prompt and "@bot:x first" not in prompt
+    assert "bot answer" not in prompt
+
+
+async def test_top_level_mention_has_no_history(setup):
+    app, state, chat, runner = setup(history=[h("$x", "@bob:x", "unrelated")])
+    await send(app, msg("@bot:x hi"))
+    assert runner.requests[0].prompt == "[@alice:x] @bot:x hi"
+
+
+async def test_reply_includes_replied_to_message(setup):
+    app, state, chat, runner = setup()
+    chat.extra["$q"] = h("$q", "@bob:x", "docker-compose is fine, but kubernetes is better")
+    await send(app, Message(ROOM, "$m-r", "@alice:x", "bot:", None, (), True, False, "$q"))
+    prompt = runner.requests[0].prompt
+    assert "reply to:\n[@bob:x] docker-compose is fine, but kubernetes is better" in prompt
+
+
+async def test_reply_target_already_in_unseen_is_not_duplicated(setup):
+    history = [h("$root", "@a:x", "r"), h("$q", "@bob:x", "k8s?"), h("$2", "@alice:x", "bot:")]
+    app, state, chat, runner = setup(history=history)
+    await send(app, tmsg("$2", "bot:", reply_to="$q"))
+    assert runner.requests[0].prompt.count("k8s?") == 1
+
+
+async def test_join_follows_and_reads_thread(setup):
+    history = [
+        h("$root", "@alice:x", "root question"),
+        h("$1", "@bob:x", "an answer"),
+        h("$2", "@alice:x", "@bot:x join"),
+    ]
+    app, state, chat, runner = setup(history=history)
+    await send(app, tmsg("$2", "@bot:x join"))
     prompt = runner.requests[0].prompt
     assert "[@alice:x] root question\n[@bob:x] an answer" in prompt
     assert prompt.count("@bot:x join") == 1

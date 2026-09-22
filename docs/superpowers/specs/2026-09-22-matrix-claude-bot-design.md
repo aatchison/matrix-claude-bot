@@ -145,10 +145,16 @@ can be unit-tested with plain fake events.
    is a DM when the bot joined it from an invite with `is_direct: true`
    (what Element sends for DMs); a room merely having two members isn't
    enough.
-8. **`@bot join`** (mention + the word `join`) inside a thread: mark it
-   followed, fetch thread history via the relations endpoint, and put that
-   history in front of the first prompt. **`@bot leave`**: unfollow and
-   confirm.
+8. **Thread context.** Before each Claude run in a thread, the bot fetches
+   the thread (root plus the latest 100 messages) and puts in front of the
+   prompt every message Claude hasn't seen yet. That covers everyone's
+   messages, not only mentions, and skips the bot's own replies, which are
+   already in the session. The state DB tracks the last event Claude saw per
+   thread, so a mention partway through a discussion gets the whole thread
+   and later runs get only what's new. If the triggering message is a reply
+   to something outside that set, the replied-to message is included too.
+   **`@bot join`** marks the thread followed, and **`@bot leave`** unfollows
+   it.
 9. **Dispatch.** Queue the job on the thread's queue. Show typing while it
    runs. Post Claude's reply into the thread, unless the reply is exactly
    `<no-reply/>`, in which case post nothing. Save the returned session ID

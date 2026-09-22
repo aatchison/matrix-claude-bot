@@ -88,15 +88,15 @@ class Router:
             return [self._review(ev, root, rest, superuser)]
         if word == "join":
             self._state.follow(key)
-            return [
-                RunAgent(
-                    ev.room_id, root, ev.sender, ev.body, superuser, ev.thread_root is not None
-                )
-            ]
+            return [self._run(ev, root, superuser)]
         if word == "leave":
             self._state.unfollow(key)
             return [Reply(ev.room_id, root, LEFT_THREAD)]
-        return [RunAgent(ev.room_id, root, ev.sender, ev.body, superuser)]
+        return [self._run(ev, root, superuser)]
+
+    @staticmethod
+    def _run(ev: Message, root: str, superuser: bool) -> RunAgent:
+        return RunAgent(ev.room_id, root, ev.sender, ev.body, superuser, ev.event_id, ev.reply_to)
 
     def _review(self, ev: Message, root: str, rest: str, superuser: bool) -> Action:
         if not self._cfg.github_enabled:

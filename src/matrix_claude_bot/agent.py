@@ -175,7 +175,11 @@ class EchoRunner:
                     proposals.append(parsed)
         if "shh" in last:
             return AgentResult(NO_REPLY, session, proposals=proposals)
-        return AgentResult(f"echo: {last}", session, proposals=proposals)
+        text = f"echo: {last}"
+        if req.prompt.startswith("Thread messages since you last replied:"):
+            context = req.prompt.split("\n\n", 1)[0].splitlines()[1:]
+            text += f"\n(context: {len(context)} earlier messages)"
+        return AgentResult(text, session, proposals=proposals)
 
     @staticmethod
     def _echo_draft(req: AgentRequest) -> ReviewDraft:

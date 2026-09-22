@@ -107,3 +107,32 @@ def test_chunk_text():
     parts = chunk_text("aaaa\nbbbb\ncccc", 10)
     assert parts == ["aaaa\nbbbb", "cccc"]
     assert chunk_text("x" * 25, 10) == ["x" * 10, "x" * 10, "x" * 5]
+
+
+def test_reply_to_parsed_but_thread_fallback_ignored():
+    real = text_event({"body": "bot:", "m.relates_to": {"m.in_reply_to": {"event_id": "$q"}}})
+    assert to_message(room(), real).reply_to == "$q"
+    in_thread_reply = text_event(
+        {
+            "body": "bot:",
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": "$root",
+                "is_falling_back": False,
+                "m.in_reply_to": {"event_id": "$q"},
+            },
+        }
+    )
+    assert to_message(room(), in_thread_reply).reply_to == "$q"
+    fallback = text_event(
+        {
+            "body": "x",
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": "$root",
+                "is_falling_back": True,
+                "m.in_reply_to": {"event_id": "$last"},
+            },
+        }
+    )
+    assert to_message(room(), fallback).reply_to is None
