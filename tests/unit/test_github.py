@@ -104,10 +104,11 @@ async def test_non_json_error_body(fake):
 
     from matrix_claude_bot.github import GitHubError
 
+    async def bad_gateway(request):
+        return web.Response(status=502, text="<html>")
+
     app = web.Application()
-    app.router.add_get(
-        "/repos/{o}/{r}/installation", lambda r: web.Response(status=502, text="<html>")
-    )
+    app.router.add_get("/repos/{o}/{r}/installation", bad_gateway)
     server = TestServer(app)
     await server.start_server()
     c = GitHubClient(42, PRIVATE, str(server.make_url("")).rstrip("/"))
