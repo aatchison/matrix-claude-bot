@@ -594,9 +594,11 @@ name = "matrix-claude-bot"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "claude-agent-sdk" },
     { name = "markdown" },
     { name = "matrix-nio", extra = ["e2e"] },
+    { name = "pyjwt", extra = ["crypto"] },
 ]
 
 [package.dev-dependencies]
@@ -608,9 +610,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.10" },
     { name = "claude-agent-sdk", specifier = ">=0.2.157" },
     { name = "markdown", specifier = ">=3.6" },
     { name = "matrix-nio", extras = ["e2e"], specifier = ">=0.26" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
 ]
 
 [package.metadata.requires-dev]
