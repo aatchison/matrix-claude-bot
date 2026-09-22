@@ -9,7 +9,6 @@ from collections.abc import Callable
 from matrix_claude_bot.access import Access
 from matrix_claude_bot.commands import (
     CommandError,
-    apply_change,
     execute_command,
     is_command,
     parse_command,
@@ -21,14 +20,12 @@ from matrix_claude_bot.events import (
     Invite,
     JoinRoom,
     Message,
-    Reaction,
     RejectInvite,
     Reply,
     RunAgent,
 )
 from matrix_claude_bot.state import State, thread_key
 
-CONFIRM_KEYS = {"✅", "✔️", "✔"}
 NEED_ENCRYPTION = "Admin commands only work in encrypted rooms."
 NEED_VERIFIED = "Admin commands need a verified device."
 LEFT_THREAD = "Okay, I've stopped following this thread. Mention me if you need me."
@@ -56,8 +53,6 @@ class Router:
             return self._invite(ev)
         if ev.sender == self._cfg.bot_user_id or not self._state.mark_processed(ev.event_id):
             return []
-        if isinstance(ev, Reaction):
-            return self._reaction(ev)
         return self._message(ev)
 
     def _invite(self, ev: Invite) -> list[Action]:
@@ -65,22 +60,9 @@ class Router:
             return [RejectInvite(ev.room_id)]
         if self._access.is_allowed_user(ev.inviter):
             self._state.allow("room", ev.room_id)
+        if ev.is_direct:
+            self._state.set_dm(ev.room_id)
         return [JoinRoom(ev.room_id)]
-
-    def _reaction(self, ev: Reaction) -> list[Action]:
-        if ev.key.replace("️", "") not in {k.replace("️", "") for k in CONFIRM_KEYS}:
-            return []
-        if not self._access.is_trusted_superuser(
-            ev.sender, encrypted=ev.encrypted, verified=ev.verified
-        ):
-            return []
-        proposal = self._state.take_proposal(ev.relates_to, self._clock(), self._cfg.proposal_ttl_s)
-        if proposal is None:
-            return []
-        text = apply_change(
-            self._state, proposal.action, proposal.kind, proposal.target, self._cfg.superuser
-        )
-        return [Reply(proposal.room_id, proposal.thread_root, text)]
 
     def _message(self, ev: Message) -> list[Action]:
         root = ev.thread_root or ev.event_id
@@ -90,7 +72,7 @@ class Router:
             return []
         key = thread_key(ev.room_id, root)
         mentioned = self._is_mentioned(ev)
-        if not (mentioned or ev.is_dm or self._state.is_followed(key)):
+        if not (mentioned or self._state.is_dm(ev.room_id) or self._state.is_followed(key)):
             return []
         superuser = self._access.is_trusted_superuser(
             ev.sender, encrypted=ev.encrypted, verified=ev.verified
@@ -124,6 +106,7 @@ class Router:
             cmd,
             state=self._state,
             room_id=ev.room_id,
+            thread_root=root,
             superuser=self._cfg.superuser,
             now=self._clock(),
             ttl_s=self._cfg.proposal_ttl_s,

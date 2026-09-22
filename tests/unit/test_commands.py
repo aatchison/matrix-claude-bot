@@ -17,8 +17,10 @@ def state():
     return State(":memory:")
 
 
-def run(cmd, state, room="!here:x", now=100.0):
-    return execute_command(cmd, state=state, room_id=room, superuser=SU, now=now, ttl_s=60)
+def run(cmd, state, room="!here:x", now=100.0, thread="$t"):
+    return execute_command(
+        cmd, state=state, room_id=room, thread_root=thread, superuser=SU, now=now, ttl_s=60
+    )
 
 
 @pytest.mark.parametrize(
@@ -31,6 +33,8 @@ def run(cmd, state, room="!here:x", now=100.0):
         ("!ALLOW USER @bob:x", Command("allow", "user", "@bob:x")),
         ("!deny room !r:x", Command("deny", "room", "!r:x")),
         ("!allow room here", Command("allow", "room", "here")),
+        ("!confirm", Command("confirm")),
+        ("!cancel", Command("cancel")),
     ],
 )
 def test_parse(body, expected):
@@ -39,7 +43,15 @@ def test_parse(body, expected):
 
 @pytest.mark.parametrize(
     "body",
-    ["!allow", "!allow user bob", "!allow room @bob:x", "!nope", "!allow user @a:x extra", "!"],
+    [
+        "!allow",
+        "!confirm now",
+        "!allow user bob",
+        "!allow room @bob:x",
+        "!nope",
+        "!allow user @a:x extra",
+        "!",
+    ],
 )
 def test_parse_malformed(body):
     with pytest.raises(CommandError, match="Usage"):
@@ -80,5 +92,15 @@ def test_proposals_listing(state):
 
 
 def test_usage_mentions_all_commands():
-    for word in ("!allow", "!deny", "!allowlist", "!proposals", "here"):
+    for word in ("!allow", "!deny", "!allowlist", "!proposals", "!confirm", "!cancel", "here"):
         assert word in USAGE
+
+
+def test_confirm_applies_every_pending_proposal_in_thread(state):
+    state.add_proposal(Proposal("$a", "!here:x", "$t", "allow", "user", "@a:x", 90.0))
+    state.add_proposal(Proposal("$b", "!here:x", "$t", "allow", "room", "!z:x", 95.0))
+    state.add_proposal(Proposal("$c", "!here:x", "$other", "allow", "user", "@c:x", 95.0))
+    out = run(Command("confirm"), state)
+    assert out.count("Allowed") == 2
+    assert state.is_allowed("user", "@a:x") and state.is_allowed("room", "!z:x")
+    assert not state.is_allowed("user", "@c:x")

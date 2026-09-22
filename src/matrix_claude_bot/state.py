@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS proposals (event_id TEXT PRIMARY KEY, room_id TEXT NO
     thread_root TEXT NOT NULL, action TEXT NOT NULL, kind TEXT NOT NULL,
     target TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS dms (room_id TEXT PRIMARY KEY);
 """
 
 
@@ -108,6 +109,16 @@ class State:
         ).fetchall()
         return [Proposal(*row) for row in rows]
 
+    def pending_in_thread(
+        self, room_id: str, thread_root: str, now: float, ttl_s: int
+    ) -> list[Proposal]:
+        rows = self._db.execute(
+            "SELECT * FROM proposals WHERE room_id = ? AND thread_root = ? AND created_at > ? "
+            "ORDER BY created_at",
+            (room_id, thread_root, now - ttl_s),
+        ).fetchall()
+        return [Proposal(*row) for row in rows]
+
     def take_proposal(self, event_id: str, now: float, ttl_s: int) -> Proposal | None:
         row = self._db.execute("SELECT * FROM proposals WHERE event_id = ?", (event_id,)).fetchone()
         if row is None:
@@ -117,6 +128,15 @@ class State:
         if now - proposal.created_at > ttl_s:
             return None
         return proposal
+
+    def set_dm(self, room_id: str) -> None:
+        self._db.execute("INSERT OR IGNORE INTO dms (room_id) VALUES (?)", (room_id,))
+
+    def is_dm(self, room_id: str) -> bool:
+        return (
+            self._db.execute("SELECT 1 FROM dms WHERE room_id = ?", (room_id,)).fetchone()
+            is not None
+        )
 
     def mark_processed(self, event_id: str) -> bool:
         return self._changed("INSERT OR IGNORE INTO processed (event_id) VALUES (?)", (event_id,))

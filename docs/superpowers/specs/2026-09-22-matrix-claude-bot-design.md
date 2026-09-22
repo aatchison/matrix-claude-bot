@@ -75,6 +75,8 @@ The superuser is always implicitly an allowed user.
 !deny room <!roomid:server | here>
 !allowlist
 !proposals
+!confirm      (in a proposal's thread)
+!cancel       (in a proposal's thread)
 ```
 
 `!`-prefixed messages from anyone except a trusted superuser are ignored
@@ -83,11 +85,16 @@ and never forwarded to Claude.
 **Natural-language admin (propose-and-confirm).** In Claude sessions
 started by a trusted superuser event, Claude gets a
 `propose_allowlist_change(action, kind, target)` tool. The tool only
-records a pending proposal. The daemon posts
-"Proposed: `!allow user @bob:…` — react ✅ to apply" and applies it only
-when a trusted superuser reacts ✅ to that exact message. Proposals expire
-after 24 hours. Sessions not started by the superuser don't get the tool
-at all.
+records a pending proposal. The daemon posts "Proposed: `!allow user
+@bob:…`. Reply `!confirm` in this thread to apply it, or `!cancel`" and
+applies it only when a trusted superuser sends `!confirm` in that thread.
+Proposals expire after 24 hours. Sessions not started by the superuser
+don't get the tool at all.
+
+Confirmation is a text command, not a ✅ reaction: Element (matrix-js-sdk)
+and matrix-nio send `m.reaction` events unencrypted even in E2EE rooms, so
+a reaction can never carry the verified-device proof that admin changes
+require. Found by the E2EE integration test (T8).
 
 Rationale: content Claude reads (thread messages, later PR text) can
 contain prompt injection. Allowlist changes always need a deterministic
@@ -103,7 +110,7 @@ One Python package (`matrix_claude_bot`), one process.
 | `state.py` | SQLite: allowlist, thread→session map, followed threads, pending proposals, processed event IDs, sync token | sqlite3 |
 | `access.py` | Pure policy: `can_invite(user, room)`, `room_allowed(room)`, `is_trusted_superuser(event)` | state |
 | `commands.py` | Parse and execute `!` admin commands; format `!allowlist` output | access, state |
-| `router.py` | Per event: ignore / admin command / reaction-confirm / join / leave / dispatch to agent. No I/O of its own; returns actions. | access, commands, state |
+| `router.py` | Per event: ignore / admin command (incl. proposal confirm) / join / leave / dispatch to agent. No I/O of its own; returns actions. | access, commands, state |
 | `agent.py` | Claude Agent SDK wrapper: per-thread session resume, per-thread serial queue, global concurrency limit, timeout, no-reply sentinel, `can_use_tool` path fence, proposal tool | claude-agent-sdk, state |
 | `matrix_client.py` | nio `AsyncClient`: load credentials and store, sync loop, decrypt, send threaded replies (markdown→HTML), typing, fetch thread history, join/reject invites | matrix-nio |
 | `main.py` | Wire it all together; graceful shutdown | all |
@@ -123,8 +130,9 @@ can be unit-tested with plain fake events.
 3. **Admin command.** A `!` prefix from a trusted superuser runs the
    command and replies with the result. A `!` prefix from anyone else is
    dropped.
-4. **Reaction.** A ✅ from a trusted superuser on a pending-proposal message
-   applies the proposal and confirms it in the thread.
+4. **Proposal confirmation.** `!confirm` / `!cancel` from a trusted
+   superuser in a proposal's thread applies or discards the pending
+   proposals in that thread (handled as an admin command in step 3).
 5. **Room gate.** Stop unless the room is allowed, or the sender is an
    allowed user.
 6. **Thread key.** A message inside a thread (`m.relates_to.rel_type ==
@@ -133,7 +141,10 @@ can be unit-tested with plain fake events.
    under it.
 7. **Trigger.** Act if any of these is true: the bot is mentioned
    (`m.mentions.user_ids`, or its user ID or display name appears in the
-   body), the room is a DM with the bot, or the thread is followed.
+   body), the room is a DM with the bot, or the thread is followed. A room
+   is a DM when the bot joined it from an invite with `is_direct: true`
+   (what Element sends for DMs); a room merely having two members isn't
+   enough.
 8. **`@bot join`** (mention + the word `join`) inside a thread: mark it
    followed, fetch thread history via the relations endpoint, and put that
    history in front of the first prompt. **`@bot leave`**: unfollow and
@@ -225,8 +236,9 @@ small nio-based helper. The setup UX stays the same.
 - **Unit tests (pytest)** for `access`, `commands`, `router` and `state`
   with fake events. Required cases: unallowed room ignored; non-superuser
   `!allow` ignored; superuser on an unverified device refused; superuser
-  command in an unencrypted room refused; ✅ from the wrong user or an
-  unverified device ignored; expired proposal ignored; thread-key rules
+  command in an unencrypted room refused; `!confirm` from the wrong user,
+  an unverified device, or a different thread ignored; ✅ reactions never
+  apply a proposal; expired proposal ignored; thread-key rules
   (in-thread vs top-level); invite accept/reject; backlog and duplicate
   events dropped.
 - **Agent wrapper tests** with a fake SDK client: session create vs

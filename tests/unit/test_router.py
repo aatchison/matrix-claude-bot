@@ -1,12 +1,12 @@
 import pytest
 
 from matrix_claude_bot.access import Access
+from matrix_claude_bot.commands import NO_THREAD_PROPOSALS
 from matrix_claude_bot.config import Config
 from matrix_claude_bot.events import (
     Invite,
     JoinRoom,
     Message,
-    Reaction,
     RejectInvite,
     Reply,
     RunAgent,
@@ -22,10 +22,8 @@ CFG = Config(homeserver="http://hs", bot_user_id=BOT, bot_display_name="Talos", 
 _ids = iter(range(1_000_000))
 
 
-def msg(
-    body, sender="@alice:x", room=ROOM, thread=None, mentions=(), enc=True, ver=False, dm=False
-):
-    return Message(room, f"$e{next(_ids)}", sender, body, thread, tuple(mentions), enc, ver, dm)
+def msg(body, sender="@alice:x", room=ROOM, thread=None, mentions=(), enc=True, ver=False):
+    return Message(room, f"$e{next(_ids)}", sender, body, thread, tuple(mentions), enc, ver)
 
 
 def su_msg(body, **kw):
@@ -160,9 +158,15 @@ def test_name_inside_word_is_not_mention(router, allowed_room):
     assert router.handle(msg("the talosian empire")) == []
 
 
-def test_dm_triggers_without_mention(router, allowed_room):
-    [action] = router.handle(msg("hello", dm=True))
+def test_direct_invite_marks_dm_and_triggers_without_mention(router, state):
+    assert router.handle(Invite("!dm:x", SU, is_direct=True)) == [JoinRoom("!dm:x")]
+    [action] = router.handle(msg("hello", room="!dm:x"))
     assert isinstance(action, RunAgent)
+
+
+def test_two_person_room_without_direct_flag_needs_mention(router, state):
+    router.handle(Invite("!pair:x", SU))
+    assert router.handle(msg("hello", room="!pair:x")) == []
 
 
 def test_thread_root_used_for_threaded_message(router, allowed_room):
@@ -217,38 +221,44 @@ def proposal(state):
     return p
 
 
-def react(key="✅", sender=SU, ver=True, enc=True, target="$prop"):
-    return Reaction(ROOM, f"$r{next(_ids)}", sender, target, key, enc, ver)
-
-
-def test_superuser_confirms_proposal(router, state, proposal):
-    [reply] = router.handle(react())
+def test_superuser_confirms_proposal_in_thread(router, state, proposal):
+    [reply] = router.handle(su_msg("!confirm", thread="$root"))
     assert reply.thread_root == "$root"
+    assert "Allowed user @dave:x" in reply.text
     assert state.is_allowed("user", "@dave:x")
+    [again] = router.handle(su_msg("!confirm", thread="$root"))
+    assert again.text == NO_THREAD_PROPOSALS
 
 
-def test_confirm_with_variation_selector(router, state, proposal):
-    router.handle(react("✔️"))
-    assert state.is_allowed("user", "@dave:x")
+def test_cancel_discards_proposal(router, state, proposal):
+    [reply] = router.handle(su_msg("!cancel", thread="$root"))
+    assert "Cancelled" in reply.text
+    assert not state.is_allowed("user", "@dave:x")
+    assert state.pending_proposals(1000.0, 86400) == []
 
 
-@pytest.mark.parametrize(
-    "reaction",
-    [
-        react(sender="@mallory:x"),
-        react(ver=False),
-        react(enc=False),
-        react(key="👍"),
-        react(target="$other"),
-    ],
-)
-def test_untrusted_or_wrong_reaction_ignored(router, state, proposal, reaction):
-    assert router.handle(reaction) == []
+def test_confirm_only_applies_this_threads_proposals(router, state, proposal):
+    [reply] = router.handle(su_msg("!confirm", thread="$elsewhere"))
+    assert reply.text == NO_THREAD_PROPOSALS
     assert not state.is_allowed("user", "@dave:x")
 
 
-def test_expired_proposal_ignored(state):
+@pytest.mark.parametrize(
+    "event",
+    [
+        msg("!confirm", sender="@mallory:x", thread="$root", ver=True),
+        msg("!confirm", sender=SU, thread="$root", ver=False),
+        msg("!confirm", sender=SU, thread="$root", enc=False, ver=True),
+    ],
+)
+def test_untrusted_confirm_ignored(router, state, proposal, event):
+    router.handle(event)
+    assert not state.is_allowed("user", "@dave:x")
+
+
+def test_expired_proposal_not_confirmable(state):
     state.add_proposal(Proposal("$prop", ROOM, "$root", "allow", "user", "@dave:x", 0.0))
     r = Router(CFG, state, Access(state, SU), clock=lambda: 1e9)
-    assert r.handle(react()) == []
+    [reply] = r.handle(su_msg("!confirm", thread="$root"))
+    assert reply.text == NO_THREAD_PROPOSALS
     assert not state.is_allowed("user", "@dave:x")

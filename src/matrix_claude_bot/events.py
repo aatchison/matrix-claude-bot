@@ -15,27 +15,16 @@ class Message:
     mentions: tuple[str, ...] = ()
     encrypted: bool = False
     verified: bool = False
-    is_dm: bool = False
-
-
-@dataclass(frozen=True)
-class Reaction:
-    room_id: str
-    event_id: str
-    sender: str
-    relates_to: str
-    key: str
-    encrypted: bool = False
-    verified: bool = False
 
 
 @dataclass(frozen=True)
 class Invite:
     room_id: str
     inviter: str
+    is_direct: bool = False
 
 
-Event = Message | Reaction | Invite
+Event = Message | Invite
 
 
 @dataclass(frozen=True)
