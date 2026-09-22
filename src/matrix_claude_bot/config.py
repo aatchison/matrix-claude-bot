@@ -34,6 +34,7 @@ class Config:
     review_timeout_s: int = 600
     review_max_turns: int = 40
     review_max_diff_bytes: int = 400_000
+    bot_config_path: Path = Path("/config/bot.yaml")
 
     @property
     def github_enabled(self) -> bool:
@@ -92,6 +93,8 @@ def load_config(env: Mapping[str, str]) -> Config:
         kwargs["data_dir"] = Path(env["DATA_DIR"])
     if "WORK_DIR" in env:
         kwargs["work_dir"] = Path(env["WORK_DIR"])
+    if env.get("BOT_CONFIG"):
+        kwargs["bot_config_path"] = Path(env["BOT_CONFIG"])
     if "GITHUB_APP_KEY_PATH" in env:
         kwargs["github_app_key_path"] = Path(env["GITHUB_APP_KEY_PATH"])
     for var, field in (("GITHUB_API", "github_api"), ("GITHUB_GIT_BASE", "github_git_base")):
