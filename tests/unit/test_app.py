@@ -1,0 +1,174 @@
+import asyncio
+
+import pytest
+
+from matrix_claude_bot.access import Access
+from matrix_claude_bot.agent import AgentResult, Dispatcher, EchoRunner, ProposedChange
+from matrix_claude_bot.app import App, proposal_text
+from matrix_claude_bot.config import Config
+from matrix_claude_bot.events import Invite, Message, Reaction
+from matrix_claude_bot.router import Router
+from matrix_claude_bot.state import State, thread_key
+
+BOT, SU, ROOM = "@bot:x", "@admin:x", "!room:x"
+
+
+class FakeChat:
+    user_id = BOT
+
+    def __init__(self, history=None):
+        self.sent: list[tuple[str, str, str]] = []
+        self.joined: list[str] = []
+        self.rejected: list[str] = []
+        self.typing: list[bool] = []
+        self.history = history or []
+
+    async def send_reply(self, room_id, thread_root, text):
+        self.sent.append((room_id, thread_root, text))
+        return f"$sent{len(self.sent)}"
+
+    async def set_typing(self, room_id, on):
+        self.typing.append(on)
+
+    async def join(self, room_id):
+        self.joined.append(room_id)
+
+    async def reject(self, room_id):
+        self.rejected.append(room_id)
+
+    async def thread_history(self, room_id, root, limit=50):
+        return self.history
+
+
+class RecordingRunner(EchoRunner):
+    def __init__(self):
+        self.requests = []
+
+    async def run(self, req):
+        self.requests.append(req)
+        return await super().run(req)
+
+
+_n = iter(range(10**6))
+
+
+def msg(body, sender="@alice:x", thread=None, ver=False):
+    return Message(ROOM, f"$m{next(_n)}", sender, body, thread, (), True, ver, False)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    def make(runner=None, history=None):
+        cfg = Config("http://hs", BOT, "bot", SU, data_dir=tmp_path, work_dir=tmp_path / "w")
+        state = State(":memory:")
+        state.allow("room", ROOM)
+        runner = runner or RecordingRunner()
+        chat = FakeChat(history)
+        app = App(
+            cfg,
+            state,
+            Router(cfg, state, Access(state, SU), clock=lambda: 50.0),
+            Dispatcher(runner, max_concurrent=2, timeout_s=5),
+            chat,
+            clock=lambda: 50.0,
+        )
+        return app, state, chat, runner
+
+    return make
+
+
+async def send(app, ev):
+    await app.on_event(ev)
+    await app.drain()
+
+
+async def test_mention_gets_threaded_reply(setup):
+    app, state, chat, runner = setup()
+    ev = msg("@bot:x hello")
+    await send(app, ev)
+    assert chat.sent == [(ROOM, ev.event_id, "echo: [@alice:x] @bot:x hello")]
+    assert state.get_session(thread_key(ROOM, ev.event_id)).startswith("echo-")
+    assert chat.typing[0] is True and chat.typing[-1] is False
+
+
+async def test_follow_up_resumes_session(setup):
+    app, state, chat, runner = setup()
+    first = msg("@bot:x one")
+    await send(app, first)
+    await send(app, msg("@bot:x two", thread=first.event_id))
+    assert runner.requests[1].resume == state.get_session(thread_key(ROOM, first.event_id))
+    assert runner.requests[0].workdir == runner.requests[1].workdir
+
+
+async def test_no_reply_is_suppressed(setup):
+    app, state, chat, _ = setup()
+    await send(app, msg("@bot:x shh"))
+    assert chat.sent == []
+
+
+async def test_error_is_reported(setup):
+    class Failing:
+        async def run(self, req):
+            return AgentResult(None, None, error="timeout")
+
+    app, state, chat, _ = setup(runner=Failing())
+    await send(app, msg("@bot:x hi"))
+    assert chat.sent[0][2] == "⚠️ run failed: timeout"
+
+
+async def test_join_backfills_history_without_duplicating_current(setup):
+    history = [("@alice:x", "root question"), ("@bob:x", "an answer"), ("@alice:x", "@bot:x join")]
+    app, state, chat, runner = setup(history=history)
+    await send(app, msg("@bot:x join", thread="$root"))
+    prompt = runner.requests[0].prompt
+    assert "[@alice:x] root question\n[@bob:x] an answer" in prompt
+    assert prompt.count("@bot:x join") == 1
+    assert state.is_followed(thread_key(ROOM, "$root"))
+
+
+async def test_superuser_proposal_is_posted_and_confirmable(setup):
+    app, state, chat, _ = setup()
+    await send(app, msg("@bot:x please propose allow user @dave:x", sender=SU, ver=True))
+    posted = [s for s in chat.sent if s[2].startswith("Proposed:")]
+    assert posted == [(ROOM, posted[0][1], proposal_text("allow", "user", "@dave:x"))]
+    proposal_event = f"$sent{chat.sent.index(posted[0]) + 1}"
+    await send(app, Reaction(ROOM, "$react", SU, proposal_event, "✅", True, True))
+    assert state.is_allowed("user", "@dave:x")
+    assert "Allowed user @dave:x" in chat.sent[-1][2]
+
+
+async def test_non_superuser_proposals_are_dropped(setup):
+    class Sneaky:
+        async def run(self, req):
+            return AgentResult("ok", "s", proposals=[ProposedChange("allow", "user", "@m:x")])
+
+    app, state, chat, _ = setup(runner=Sneaky())
+    await send(app, msg("@bot:x hi"))
+    assert not any(s[2].startswith("Proposed:") for s in chat.sent)
+
+
+async def test_invite_actions(setup):
+    app, state, chat, _ = setup()
+    await send(app, Invite("!new:x", SU))
+    await send(app, Invite("!bad:x", "@stranger:x"))
+    assert chat.joined == ["!new:x"]
+    assert chat.rejected == ["!bad:x"]
+
+
+async def test_runs_in_different_threads_overlap(setup):
+    class Slow:
+        running = 0
+        peak = 0
+
+        async def run(self, req):
+            Slow.running += 1
+            Slow.peak = max(Slow.peak, Slow.running)
+            await asyncio.sleep(0.05)
+            Slow.running -= 1
+            return AgentResult("ok", "s")
+
+    app, *_ = setup(runner=Slow())
+    await app.on_event(msg("@bot:x a"))
+    await app.on_event(msg("@bot:x b"))
+    await app.drain()
+    assert Slow.peak == 2
