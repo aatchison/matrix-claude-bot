@@ -1,0 +1,59 @@
+name: matrix-claude-bot
+
+x-bot: &bot
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: matrix-claude-bot:dev
+  env_file:
+    - path: .env
+      required: false
+  volumes:
+    - data:/data
+    - claude-home:/home/bot/.claude
+    - work:/work
+
+services:
+  bot:
+    <<: *bot
+    restart: unless-stopped
+
+  # One-off setup commands. Stop `bot` first: only one process may use /data/store.
+  #   docker compose run --rm setup login --user @bot:localhost
+  setup:
+    <<: *bot
+    profiles: [tools]
+    entrypoint: ["python", "-m", "matrix_claude_bot.setup_cli"]
+
+  synapse:
+    image: matrixdotorg/synapse:v1.161.0
+    profiles: [dev]
+    environment:
+      SYNAPSE_CONFIG_PATH: /config/homeserver.yaml
+      # dev only: lets Synapse write its signing key into the fresh named volume
+      UID: "0"
+      GID: "0"
+    volumes:
+      - ./docker/synapse:/config:ro
+      - synapse-data:/data
+    ports:
+      - "8008:8008"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  element:
+    image: vectorim/element-web:latest
+    profiles: [dev]
+    volumes:
+      - ./docker/element/config.json:/app/config.json:ro
+    ports:
+      - "8080:80"
+
+volumes:
+  data:
+  claude-home:
+  work:
+  synapse-data:
