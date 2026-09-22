@@ -72,8 +72,8 @@ def test_allowlist_output(state):
 
 def test_proposals_listing(state):
     assert run(Command("proposals"), state) == "No pending proposals."
-    state.add_proposal(Proposal("$old", "!r:x", "allow", "user", "@old:x", 0.0))
-    state.add_proposal(Proposal("$new", "!r:x", "deny", "room", "!z:x", 90.0))
+    state.add_proposal(Proposal("$old", "!r:x", "$t", "allow", "user", "@old:x", 0.0))
+    state.add_proposal(Proposal("$new", "!r:x", "$t", "deny", "room", "!z:x", 90.0))
     out = run(Command("proposals"), state)
     assert "`!deny room !z:x`" in out
     assert "@old:x" not in out

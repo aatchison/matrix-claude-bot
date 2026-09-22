@@ -58,7 +58,7 @@ def test_follows(state):
 
 
 def _proposal(event_id="$p", created_at=1000.0):
-    return Proposal(event_id, "!r:x", "allow", "user", "@bob:x", created_at)
+    return Proposal(event_id, "!r:x", "$root", "allow", "user", "@bob:x", created_at)
 
 
 def test_take_proposal_once(state):
