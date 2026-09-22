@@ -31,3 +31,21 @@ jobs:
           tags: matrix-claude-bot:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start dev Synapse
+        run: |
+          docker compose --profile dev up -d synapse
+          for i in $(seq 60); do curl -fsS http://localhost:8008/health && exit 0; sleep 2; done
+          docker compose logs synapse
+          exit 1
+      - run: uv run pytest tests/integration -v
+      - if: failure()
+        run: docker compose logs synapse
