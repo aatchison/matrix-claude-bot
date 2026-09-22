@@ -17,6 +17,7 @@ from matrix_claude_bot.router import Router
 from matrix_claude_bot.state import State
 
 log = logging.getLogger("matrix_claude_bot")
+SHUTDOWN_GRACE_S = 30
 
 
 async def run() -> int:
@@ -45,8 +46,9 @@ async def run() -> int:
     try:
         await main
     except asyncio.CancelledError:
-        log.info("shutting down")
+        log.info("shutting down; waiting up to %ss for in-flight runs", SHUTDOWN_GRACE_S)
     finally:
+        await app.drain(SHUTDOWN_GRACE_S)
         await chat.close()
         state.close()
     return 0

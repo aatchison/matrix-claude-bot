@@ -60,15 +60,27 @@ class App:
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def on_event(self, ev: Event) -> None:
-        for action in self._router.handle(ev):
+        try:
+            actions = self._router.handle(ev)
+        except Exception:
+            # One bad event must not kill the sync loop.
+            log.exception("router failed on %r", ev)
+            return
+        for action in actions:
             try:
                 await self._execute(action)
             except Exception:
                 log.exception("action failed: %r", action)
 
-    async def drain(self) -> None:
-        """Wait for in-flight agent runs (used by tests and shutdown)."""
-        while self._tasks:
+    async def drain(self, timeout_s: float | None = None) -> None:
+        """Wait for in-flight agent runs; cancel whatever is left after timeout_s."""
+        try:
+            async with asyncio.timeout(timeout_s):
+                while self._tasks:
+                    await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        except TimeoutError:
+            for task in list(self._tasks):
+                task.cancel()
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
     async def _execute(self, action: Action) -> None:
