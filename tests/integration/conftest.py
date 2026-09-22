@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
+from aiohttp.test_utils import TestServer
 from nio import (
     AsyncClient,
     InviteMemberEvent,
@@ -28,13 +30,17 @@ from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import Dispatcher, EchoRunner
 from matrix_claude_bot.app import App
 from matrix_claude_bot.config import Config
+from matrix_claude_bot.github import GitHubClient
 from matrix_claude_bot.matrix_client import NioChatClient, client_config
 from matrix_claude_bot.router import Router
 from matrix_claude_bot.state import State
+from tests.fakegithub import FakeGitHub, FakePR, generate_key
+from tests.gitrepo import make_pr_repo
 
 SYNAPSE_URL = os.environ.get("SYNAPSE_URL", "http://localhost:8008")
 SHARED_SECRET = os.environ.get("SYNAPSE_SHARED_SECRET", "dev-only-shared-secret")
 TIMEOUT_S = 20
+GITHUB_PRIVATE_KEY, GITHUB_PUBLIC_KEY = generate_key()
 
 
 def pytest_collection_modifyitems(items):
@@ -212,8 +218,15 @@ class Harness:
         return found[count - 1]
 
 
-@pytest.fixture
-async def harness(tmp_path, monkeypatch):
+@dataclass
+class GitHubFixture:
+    fake: FakeGitHub
+    remote: Path
+    head: str
+
+
+@contextlib.asynccontextmanager
+async def running_harness(tmp_path, monkeypatch, github: GitHubFixture | None = None):
     admin = await TestUser.create("admin", tmp_path / "admin")
     carol = await TestUser.create("carol", tmp_path / "carol")
 
@@ -224,6 +237,19 @@ async def harness(tmp_path, monkeypatch):
     assert await setup_cli.login(SYNAPSE_URL, bot_id, "botpw", "bot-test") == 0
     assert await setup_cli.trust(admin.user_id, admin.client.device_id, admin.fingerprint) == 0
 
+    server = client = None
+    gh_kwargs: dict = {}
+    if github is not None:
+        server = TestServer(github.fake.app())
+        await server.start_server()
+        api = str(server.make_url("")).rstrip("/")
+        gh_kwargs = {
+            "github_app_id": github.fake.app_id,
+            "github_api": api,
+            "github_git_base": f"file://{github.remote}",
+        }
+        client = GitHubClient(github.fake.app_id, GITHUB_PRIVATE_KEY, api)
+
     cfg = Config(
         homeserver=SYNAPSE_URL,
         bot_user_id=bot_id,
@@ -232,6 +258,7 @@ async def harness(tmp_path, monkeypatch):
         data_dir=data,
         work_dir=tmp_path / "work",
         agent="echo",
+        **gh_kwargs,
     )
     state = State(cfg.state_path)
     chat = NioChatClient(cfg)
@@ -241,6 +268,7 @@ async def harness(tmp_path, monkeypatch):
         Router(cfg, state, Access(state, cfg.superuser)),
         Dispatcher(EchoRunner(), max_concurrent=2, timeout_s=10),
         chat,
+        github=client,
     )
     bot_task = asyncio.create_task(chat.start(app.on_event))
     admin.start()
@@ -253,4 +281,29 @@ async def harness(tmp_path, monkeypatch):
         await chat.close()
         await admin.stop()
         await carol.stop()
+        if client is not None:
+            await client.close()
+        if server is not None:
+            await server.close()
         state.close()
+
+
+@pytest.fixture
+async def harness(tmp_path, monkeypatch):
+    async with running_harness(tmp_path, monkeypatch) as h:
+        yield h
+
+
+@pytest.fixture
+def github_fixture(tmp_path) -> GitHubFixture:
+    remote = tmp_path / "remote"
+    head, diff = make_pr_repo(remote, "acme", "widgets", 7)
+    fake = FakeGitHub(42, GITHUB_PUBLIC_KEY, installed={"acme/widgets"})
+    fake.prs[("acme/widgets", 7)] = FakePR(7, head, diff)
+    return GitHubFixture(fake, remote, head)
+
+
+@pytest.fixture
+async def review_harness(tmp_path, monkeypatch, github_fixture):
+    async with running_harness(tmp_path, monkeypatch, github_fixture) as h:
+        yield h, github_fixture
