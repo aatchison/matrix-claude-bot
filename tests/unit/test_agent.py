@@ -279,9 +279,13 @@ def test_review_options(cfg, wd):
     assert "untrusted" in opts.system_prompt["append"]
 
 
-def test_review_options_superuser_keeps_admin_tool(cfg, wd):
+async def test_review_options_superuser_has_no_admin_tool(cfg, wd):
+    from claude_agent_sdk import PermissionResultDeny
+
     opts = ClaudeRunner(cfg).build_options(review_req(wd, superuser=True), [], [])
-    assert set(opts.mcp_servers) == {"review", "admin"}
+    assert set(opts.mcp_servers) == {"review"}
+    denied = await opts.can_use_tool(PROPOSE_TOOL, {}, None)
+    assert isinstance(denied, PermissionResultDeny)
 
 
 def test_normal_options_have_no_review_tool(cfg, wd):

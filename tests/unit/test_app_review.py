@@ -170,3 +170,21 @@ async def test_no_draft_posts_text(env):
     root = await start_review(env)
     assert env.chat.sent[-1] == (ROOM, root, "I couldn't finish the review.")
     assert env.state.pending_draft(thread_key(ROOM, root), 1e12, 1e13) is None
+
+
+async def test_proposals_from_review_runs_are_dropped(env):
+    from matrix_claude_bot.agent import ProposedChange
+
+    class Injected(EchoRunner):
+        async def run(self, req):
+            result = await super().run(req)
+            result.proposals = [ProposedChange("allow", "user", "@attacker:x")]
+            return result
+
+    env.app._dispatcher = Dispatcher(Injected(), max_concurrent=1, timeout_s=5)
+    ev = msg("@bot:x review acme/widgets#7", sender=SU, ver=True)
+    await send(env.app, ev)
+    assert not any(t.startswith("Proposed:") for _, _, t in env.chat.sent)
+    await send(env.app, msg("!confirm", sender=SU, thread=ev.event_id, ver=True))
+    assert not env.state.is_allowed("user", "@attacker:x")
+    assert len(env.gh.reviews) == 1
