@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS proposals (event_id TEXT PRIMARY KEY, room_id TEXT NO
     target TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dms (room_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS room_settings (room_id TEXT PRIMARY KEY, profile TEXT, model TEXT);
+CREATE TABLE IF NOT EXISTS thread_models (thread_key TEXT PRIMARY KEY, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_seen (thread_key TEXT PRIMARY KEY, event_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reviews (thread_key TEXT PRIMARY KEY, room_id TEXT NOT NULL,
     thread_root TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
@@ -102,6 +104,52 @@ class State:
             "ON CONFLICT(thread_key) DO UPDATE SET session_id = excluded.session_id",
             (thread_key, session_id),
         )
+
+    def room_profile(self, room_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT profile FROM room_settings WHERE room_id = ?", (room_id,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def room_model(self, room_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT model FROM room_settings WHERE room_id = ?", (room_id,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def _set_room(self, room_id: str, column: str, value: str | None) -> None:
+        self._db.execute("INSERT OR IGNORE INTO room_settings (room_id) VALUES (?)", (room_id,))
+        self._db.execute(
+            f"UPDATE room_settings SET {column} = ? WHERE room_id = ?", (value, room_id)
+        )
+
+    def set_room_profile(self, room_id: str, profile: str | None) -> None:
+        self._set_room(room_id, "profile", profile)
+
+    def set_room_model(self, room_id: str, model: str | None) -> None:
+        self._set_room(room_id, "model", model)
+
+    def thread_model(self, thread_key: str) -> str | None:
+        row = self._db.execute(
+            "SELECT model FROM thread_models WHERE thread_key = ?", (thread_key,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_thread_model(self, thread_key: str, model: str | None) -> None:
+        if model is None:
+            self._db.execute("DELETE FROM thread_models WHERE thread_key = ?", (thread_key,))
+            return
+        self._db.execute(
+            "INSERT INTO thread_models VALUES (?, ?) "
+            "ON CONFLICT(thread_key) DO UPDATE SET model = excluded.model",
+            (thread_key, model),
+        )
+
+    def clear_session(self, thread_key: str) -> None:
+        self._db.execute("DELETE FROM sessions WHERE thread_key = ?", (thread_key,))
+
+    def clear_seen(self, thread_key: str) -> None:
+        self._db.execute("DELETE FROM thread_seen WHERE thread_key = ?", (thread_key,))
 
     def get_seen(self, thread_key: str) -> str | None:
         row = self._db.execute(

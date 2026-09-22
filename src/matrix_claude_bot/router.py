@@ -6,7 +6,9 @@ import re
 import time
 from collections.abc import Callable
 
+from matrix_claude_bot import profiles
 from matrix_claude_bot.access import Access
+from matrix_claude_bot.botconfig import BotConfig, default_bot_config
 from matrix_claude_bot.commands import (
     NO_THREAD_PROPOSALS,
     CommandError,
@@ -44,8 +46,10 @@ class Router:
         state: State,
         access: Access,
         clock: Callable[[], float] = time.time,
+        bot: BotConfig | None = None,
     ) -> None:
         self._cfg = cfg
+        self._bot = bot or default_bot_config()
         self._state = state
         self._access = access
         self._clock = clock
@@ -86,6 +90,8 @@ class Router:
         word, rest = self._leading_command(ev.body) if mentioned else (None, "")
         if word == "review":
             return [self._review(ev, root, rest, superuser)]
+        if word == "model":
+            return [Reply(ev.room_id, root, self._thread_model(ev.room_id, key, rest))]
         if word == "join":
             self._state.follow(key)
             return [self._run(ev, root, superuser)]
@@ -106,6 +112,50 @@ class Router:
             return Reply(ev.room_id, root, REVIEW_USAGE)
         return RunReview(ev.room_id, root, ev.sender, ref.owner, ref.repo, ref.number, superuser)
 
+    def _thread_model(self, room_id: str, key: str, name: str) -> str:
+        bot, state = self._bot, self._state
+        profile = profiles.effective_profile(bot, state, room_id)
+        current = profiles.current_model(bot, state, room_id, key)
+        if not name:
+            return profiles.describe_models(bot, profile, current)
+        if name not in profile.models:
+            allowed = ", ".join(f"`{m}`" for m in profile.models) or "(none configured)"
+            return f"`{name}` isn't available in this room. Available: {allowed}"
+        new = bot.models[name]
+        state.set_thread_model(key, name)
+        text = f"Switched this thread to `{name}` ({new.model})."
+        if profiles.endpoint_key(new) != profiles.endpoint_key(current):
+            state.clear_session(key)
+            state.clear_seen(key)
+            text += (
+                " That's a different endpoint, so I'm starting a fresh session"
+                " and will re-read the thread."
+            )
+        if new.type == "openai":
+            text += f" Note: {profiles.GATEWAY_NOTE}."
+        return text
+
+    def _room_setting(self, action: str, room_id: str, name: str | None) -> str:
+        bot, state = self._bot, self._state
+        profile = profiles.effective_profile(bot, state, room_id)
+        if action == "profile":
+            if name is None:
+                names = ", ".join(f"`{p}`" for p in bot.profiles)
+                return f"This room uses profile `{profile.name}`. Profiles: {names}"
+            if name not in bot.profiles:
+                return f"Unknown profile `{name}`."
+            state.set_room_profile(room_id, name)
+            if state.room_model(room_id) not in bot.profiles[name].models:
+                state.set_room_model(room_id, None)
+            return f"This room now uses profile `{name}`."
+        if name is None:
+            model = state.room_model(room_id) or profile.default_model or "Claude Code default"
+            return f"Room default model: `{model}` (profile `{profile.name}`)."
+        if name not in profile.models:
+            return f"`{name}` isn't in profile `{profile.name}`."
+        state.set_room_model(room_id, name)
+        return f"Room default model is now `{name}`."
+
     def _command(self, ev: Message, root: str) -> list[Action]:
         if not self._access.is_superuser(ev.sender):
             return []
@@ -118,6 +168,8 @@ class Router:
         except CommandError as err:
             return [Reply(ev.room_id, root, str(err))]
         assert cmd is not None
+        if cmd.action in ("model", "profile"):
+            return [Reply(ev.room_id, root, self._room_setting(cmd.action, ev.room_id, cmd.target))]
         text = execute_command(
             cmd,
             state=self._state,
@@ -147,8 +199,8 @@ class Router:
         rest = body[match.end() :].strip()
         word, _, arg = rest.partition(" ")
         word = word.lower().rstrip(".!:")
-        if word == "review":
-            return "review", arg.strip()
+        if word in ("review", "model"):
+            return word, arg.strip()
         if word in ("join", "leave") and not arg.strip():
             return word, ""
         return None, ""

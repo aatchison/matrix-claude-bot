@@ -8,13 +8,16 @@ from typing import Literal
 
 from matrix_claude_bot.state import Kind, State, thread_key
 
-CommandAction = Literal["allow", "deny", "allowlist", "proposals", "confirm", "cancel"]
+CommandAction = Literal[
+    "allow", "deny", "allowlist", "proposals", "confirm", "cancel", "model", "profile"
+]
 
 USAGE = (
     "Usage: `!allow user|room <id>`, `!deny user|room <id>` "
     "(room id may be `here`), `!allowlist`, `!proposals`, "
-    "and `!confirm` / `!cancel` in a proposal's thread"
+    "`!confirm` / `!cancel` in a proposal's thread, `!model [name]`, `!profile [name]`"
 )
+SETTING_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 NO_THREAD_PROPOSALS = "No pending proposals in this thread."
 CANCELLED_REVIEW = "Cancelled the pending review; nothing was posted to GitHub."
 USER_RE = re.compile(r"^@[^:\s]+:\S+$")
@@ -41,6 +44,11 @@ def parse_command(body: str) -> Command | None:
         return None
     parts = body.split()
     name = parts[0][1:].lower()
+    if name in ("model", "profile") and len(parts) <= 2:
+        if len(parts) == 1:
+            return Command(name)  # type: ignore[arg-type]
+        if SETTING_RE.match(parts[1]):
+            return Command(name, None, parts[1])  # type: ignore[arg-type]
     if name in ("allowlist", "proposals", "confirm", "cancel") and len(parts) == 1:
         return Command(name)  # type: ignore[arg-type]
     if name in ("allow", "deny") and len(parts) == 3:
