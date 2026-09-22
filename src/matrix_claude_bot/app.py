@@ -6,16 +6,45 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
-from typing import Protocol
+from collections.abc import Callable, Coroutine
+from pathlib import Path
+from typing import Any, Protocol
 
-from matrix_claude_bot.agent import AgentRequest, Dispatcher, normalize_reply, workdir_for
+from matrix_claude_bot.agent import (
+    AgentRequest,
+    AgentResult,
+    Dispatcher,
+    normalize_reply,
+    workdir_for,
+)
 from matrix_claude_bot.commands import format_change
 from matrix_claude_bot.config import Config
-from matrix_claude_bot.events import Action, Event, JoinRoom, RejectInvite, Reply, RunAgent
+from matrix_claude_bot.events import (
+    Action,
+    Event,
+    JoinRoom,
+    PublishReview,
+    RejectInvite,
+    Reply,
+    RunAgent,
+    RunReview,
+)
+from matrix_claude_bot.github import GitHubClient, GitHubError, NoAccess, NotFound
 from matrix_claude_bot.prompts import format_history, format_turn
+from matrix_claude_bot.review import (
+    PrRef,
+    ReviewDraft,
+    WorkspaceError,
+    commentable_lines,
+    format_github_body,
+    format_matrix_review,
+    prepare_workspace,
+    review_prompt,
+    to_line_comments,
+    validate_draft,
+)
 from matrix_claude_bot.router import Router
-from matrix_claude_bot.state import Proposal, State, thread_key
+from matrix_claude_bot.state import Proposal, ReviewRow, State, thread_key
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +79,7 @@ class App:
         dispatcher: Dispatcher,
         chat: ChatClient,
         clock: Callable[[], float] = time.time,
+        github: GitHubClient | None = None,
     ) -> None:
         self._cfg = cfg
         self._state = state
@@ -57,6 +87,7 @@ class App:
         self._dispatcher = dispatcher
         self._chat = chat
         self._clock = clock
+        self._github = github
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def on_event(self, ev: Event) -> None:
@@ -91,19 +122,26 @@ class App:
         elif isinstance(action, RejectInvite):
             await self._chat.reject(action.room_id)
         elif isinstance(action, RunAgent):
-            task = asyncio.create_task(self._run_agent(action))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._spawn(self._run_agent_inner(action), action.room_id, action.thread_root)
+        elif isinstance(action, RunReview):
+            self._spawn(self._run_review(action), action.room_id, action.thread_root)
+        elif isinstance(action, PublishReview):
+            self._spawn(self._publish_review(action), action.room_id, action.thread_root)
 
-    async def _run_agent(self, a: RunAgent) -> None:
-        try:
-            await self._run_agent_inner(a)
-        except Exception as err:
-            log.exception("agent task failed")
-            with contextlib.suppress(Exception):
-                await self._chat.send_reply(
-                    a.room_id, a.thread_root, f"⚠️ run failed: {type(err).__name__}"
-                )
+    def _spawn(self, coro: Coroutine[Any, Any, None], room_id: str, thread_root: str) -> None:
+        async def guarded() -> None:
+            try:
+                await coro
+            except Exception as err:
+                log.exception("background task failed")
+                with contextlib.suppress(Exception):
+                    await self._chat.send_reply(
+                        room_id, thread_root, f"⚠️ run failed: {type(err).__name__}"
+                    )
+
+        task = asyncio.create_task(guarded())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def _run_agent_inner(self, a: RunAgent) -> None:
         key = thread_key(a.room_id, a.thread_root)
@@ -113,40 +151,162 @@ class App:
             if history and history[-1] == (a.sender, a.body):
                 history = history[:-1]
             prompt = format_history(history, prompt)
+        review = self._state.get_review(key)
         request = AgentRequest(
             thread_key=key,
             prompt=prompt,
             resume=self._state.get_session(key),
             superuser=a.superuser,
             workdir=workdir_for(self._cfg, key),
+            review=review is not None,
         )
+        result = await self._dispatch(request, a.room_id)
+        await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)
+
+    async def _dispatch(self, request: AgentRequest, room_id: str) -> AgentResult:
+        timeout = self._cfg.review_timeout_s if request.review else None
         with contextlib.suppress(Exception):
-            await self._chat.set_typing(a.room_id, True)
-        typing = asyncio.create_task(self._keep_typing(a.room_id))
+            await self._chat.set_typing(room_id, True)
+        typing = asyncio.create_task(self._keep_typing(room_id))
         try:
-            result = await self._dispatcher.submit(request)
+            return await self._dispatcher.submit(request, timeout_s=timeout)
         finally:
             typing.cancel()
             with contextlib.suppress(Exception):
-                await self._chat.set_typing(a.room_id, False)
+                await self._chat.set_typing(room_id, False)
+
+    async def _handle_result(
+        self,
+        room_id: str,
+        thread_root: str,
+        key: str,
+        superuser: bool,
+        result: AgentResult,
+        review: ReviewRow | None,
+    ) -> None:
         if result.session_id:
             self._state.set_session(key, result.session_id)
         if result.error:
-            await self._chat.send_reply(a.room_id, a.thread_root, f"⚠️ run failed: {result.error}")
-        text = normalize_reply(result.text)
-        if text:
-            await self._chat.send_reply(a.room_id, a.thread_root, text)
-        if not a.superuser:
+            await self._chat.send_reply(room_id, thread_root, f"⚠️ run failed: {result.error}")
+        if review is not None and result.review_draft is not None:
+            await self._post_draft(review, result.review_draft)
+        else:
+            text = normalize_reply(result.text)
+            if text:
+                await self._chat.send_reply(room_id, thread_root, text)
+        if not superuser:
             return
         for p in result.proposals:
             event_id = await self._chat.send_reply(
-                a.room_id, a.thread_root, proposal_text(p.action, p.kind, p.target)
+                room_id, thread_root, proposal_text(p.action, p.kind, p.target)
             )
             self._state.add_proposal(
-                Proposal(
-                    event_id, a.room_id, a.thread_root, p.action, p.kind, p.target, self._clock()
-                )
+                Proposal(event_id, room_id, thread_root, p.action, p.kind, p.target, self._clock())
             )
+
+    # --- reviews ----------------------------------------------------------
+
+    def _review_lines(self, review: ReviewRow) -> dict[str, set[int]]:
+        patch = Path(review.checkout) / "DIFF.patch"
+        return commentable_lines(patch.read_text()) if patch.exists() else {}
+
+    async def _post_draft(self, review: ReviewRow, draft: ReviewDraft) -> None:
+        self._state.set_draft(review.thread_key, draft.to_json(), self._clock())
+        valid, folded = validate_draft(draft, self._review_lines(review))
+        ref = PrRef(review.owner, review.repo, review.number)
+        files_url = f"https://github.com/{review.owner}/{review.repo}/pull/{review.number}/files"
+        text = format_matrix_review(ref, review.head_sha, draft.summary, valid, folded, files_url)
+        await self._chat.send_reply(review.room_id, review.thread_root, text)
+
+    async def _run_review(self, a: RunReview) -> None:
+        say = lambda text: self._chat.send_reply(a.room_id, a.thread_root, text)  # noqa: E731
+        if self._github is None:
+            await say("GitHub reviews aren't configured on this bot.")
+            return
+        ref = PrRef(a.owner, a.repo, a.number)
+        key = thread_key(a.room_id, a.thread_root)
+        token = ""
+        try:
+            pr = await self._github.get_pr(a.owner, a.repo, a.number)
+            if pr.state != "open":
+                await say(f"{ref} is {'merged' if pr.merged else 'closed'}; not reviewing it.")
+                return
+            diff = await self._github.get_diff(a.owner, a.repo, a.number)
+            if len(diff.encode()) > self._cfg.review_max_diff_bytes:
+                limit_kb = self._cfg.review_max_diff_bytes // 1000
+                await say(f"The diff for {ref} is too large to review (over {limit_kb} kB).")
+                return
+            token = await self._github.installation_token(a.owner, a.repo)
+            await say(f"Reviewing {ref} at `{pr.head_sha[:7]}`…")
+            workdir = workdir_for(self._cfg, key)
+            ws = await prepare_workspace(workdir, ref, pr, diff, token, self._cfg.github_git_base)
+        except NoAccess:
+            await say(
+                f"I don't have access to {a.owner}/{a.repo} (the GitHub App isn't installed)."
+            )
+            return
+        except NotFound:
+            await say(f"{ref} not found.")
+            return
+        except GitHubError as err:
+            await say(f"GitHub error {err.status}: {err.message}")
+            return
+        except WorkspaceError as err:
+            message = str(err).replace(token, "***") if token else str(err)
+            await say(f"Couldn't fetch {ref}: {message}")
+            return
+        self._state.start_review(
+            key, a.room_id, a.thread_root, a.owner, a.repo, a.number, ws.head_sha, str(ws.root)
+        )
+        review = self._state.get_review(key)
+        request = AgentRequest(
+            thread_key=key,
+            prompt=review_prompt(ref, ws, workdir, a.sender),
+            resume=self._state.get_session(key),
+            superuser=a.superuser,
+            workdir=workdir,
+            review=True,
+        )
+        result = await self._dispatch(request, a.room_id)
+        await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)
+
+    async def _publish_review(self, a: PublishReview) -> None:
+        say = lambda text: self._chat.send_reply(a.room_id, a.thread_root, text)  # noqa: E731
+        key = thread_key(a.room_id, a.thread_root)
+        review = self._state.pending_draft(key, self._clock(), self._cfg.proposal_ttl_s)
+        if review is None or review.draft_json is None:
+            await say("No pending review in this thread.")
+            return
+        if self._github is None:
+            await say("GitHub reviews aren't configured on this bot.")
+            return
+        ref = PrRef(review.owner, review.repo, review.number)
+        try:
+            pr = await self._github.get_pr(review.owner, review.repo, review.number)
+            if pr.head_sha != review.head_sha:
+                await say(
+                    f"{ref} has new commits since this review (`{review.head_sha[:7]}` → "
+                    f"`{pr.head_sha[:7]}`); ask me to review it again."
+                )
+                return
+            if pr.state != "open":
+                await say(f"{ref} is {'merged' if pr.merged else 'closed'}; not posting.")
+                return
+            draft = ReviewDraft.from_json(review.draft_json)
+            valid, folded = validate_draft(draft, self._review_lines(review))
+            url = await self._github.create_comment_review(
+                review.owner,
+                review.repo,
+                review.number,
+                commit_id=review.head_sha,
+                body=format_github_body(draft.summary, folded),
+                comments=to_line_comments(valid),
+            )
+        except GitHubError as err:
+            await say(f"GitHub rejected the review ({err.status}): {err.message}")
+            return
+        self._state.clear_draft(key)
+        await say(f"Posted the review as a comment: {url}\nTo approve, use GitHub: {pr.files_url}")
 
     async def _keep_typing(self, room_id: str) -> None:
         while True:

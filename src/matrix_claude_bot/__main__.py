@@ -11,13 +11,21 @@ import sys
 from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import AgentRunner, ClaudeRunner, Dispatcher, EchoRunner
 from matrix_claude_bot.app import App
-from matrix_claude_bot.config import ConfigError, load_config
+from matrix_claude_bot.config import Config, ConfigError, load_config
+from matrix_claude_bot.github import GitHubClient
 from matrix_claude_bot.matrix_client import NioChatClient
 from matrix_claude_bot.router import Router
 from matrix_claude_bot.state import State
 
 log = logging.getLogger("matrix_claude_bot")
 SHUTDOWN_GRACE_S = 30
+
+
+def build_github(cfg: Config) -> GitHubClient | None:
+    if cfg.github_app_id is None:
+        return None
+    key = cfg.github_app_key_path.read_text()
+    return GitHubClient(cfg.github_app_id, key, cfg.github_api)
 
 
 async def run() -> int:
@@ -30,14 +38,26 @@ async def run() -> int:
         log.error("%s missing; run `setup login` first", cfg.credentials_path)
         return 2
 
+    try:
+        github = build_github(cfg)
+    except OSError as err:
+        log.error("GITHUB_APP_ID is set but the App key can't be read: %s", err)
+        return 2
     state = State(cfg.state_path)
     runner: AgentRunner = EchoRunner() if cfg.agent == "echo" else ClaudeRunner(cfg)
     dispatcher = Dispatcher(
         runner, max_concurrent=cfg.max_concurrent_runs, timeout_s=cfg.run_timeout_s
     )
     chat = NioChatClient(cfg)
-    app = App(cfg, state, Router(cfg, state, Access(state, cfg.superuser)), dispatcher, chat)
-    log.info("starting as %s (agent=%s, superuser=%s)", cfg.bot_user_id, cfg.agent, cfg.superuser)
+    router = Router(cfg, state, Access(state, cfg.superuser))
+    app = App(cfg, state, router, dispatcher, chat, github=github)
+    log.info(
+        "starting as %s (agent=%s, superuser=%s, github=%s)",
+        cfg.bot_user_id,
+        cfg.agent,
+        cfg.superuser,
+        "on" if github else "off",
+    )
 
     main = asyncio.create_task(chat.start(app.on_event))
     loop = asyncio.get_running_loop()
@@ -50,6 +70,8 @@ async def run() -> int:
     finally:
         await app.drain(SHUTDOWN_GRACE_S)
         await chat.close()
+        if github is not None:
+            await github.close()
         state.close()
     return 0
 
