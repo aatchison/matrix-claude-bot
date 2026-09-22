@@ -194,7 +194,7 @@ class App:
             text = normalize_reply(result.text)
             if text:
                 await self._chat.send_reply(room_id, thread_root, text)
-        if not superuser:
+        if not superuser or review is not None:
             return
         for p in result.proposals:
             event_id = await self._chat.send_reply(

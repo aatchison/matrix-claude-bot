@@ -61,7 +61,13 @@ can achieve:
 5. **Stale-review guard.** A draft records the PR head SHA it reviewed. If
    the head has moved by the time of `!confirm`, the bot refuses to post
    and says so.
-6. **Least privilege.** App permissions are Pull requests: read & write,
+6. **No admin tools in review threads.** Even when the superuser requests
+   the review, review runs don't get `propose_allowlist_change`, and any
+   proposals from a review run are dropped. Otherwise text in the PR could
+   get Claude to propose an allowlist change, and the superuser's
+   `!confirm` to publish the review would apply it too. Found in the M2
+   security review.
+7. **Least privilege.** App permissions are Pull requests: read & write,
    Contents: read, and Metadata: read. Installation tokens are minted per
    request, scoped to the single repo and to exactly those permissions.
 

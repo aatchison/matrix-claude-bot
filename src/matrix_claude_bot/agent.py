@@ -209,10 +209,12 @@ class ClaudeRunner:
 
         workdir = req.workdir
         web = not req.review
+        # Review threads contain attacker-controlled PR content: no admin tools there.
+        admin_tools = req.superuser and not req.review
         drafts = drafts if drafts is not None else []
 
         async def can_use_tool(name: str, tool_input: dict[str, Any], _ctx: Any) -> Any:
-            if name == PROPOSE_TOOL and not req.superuser:
+            if name == PROPOSE_TOOL and not admin_tools:
                 return PermissionResultDeny(message="not available in this session")
             if name == REVIEW_TOOL and not req.review:
                 return PermissionResultDeny(message="not available in this session")
@@ -246,7 +248,7 @@ class ClaudeRunner:
                 return await record_review(args, drafts)
 
             mcp_servers["review"] = create_sdk_mcp_server("review", tools=[submit_review])
-        if req.superuser:
+        if admin_tools:
 
             @tool(
                 "propose_allowlist_change",
