@@ -7,6 +7,7 @@ import pytest
 from matrix_claude_bot.agent import (
     BUILTIN_TOOLS,
     PROPOSE_TOOL,
+    REVIEW_TOOL,
     AgentRequest,
     AgentResult,
     ClaudeRunner,
@@ -16,10 +17,12 @@ from matrix_claude_bot.agent import (
     normalize_reply,
     parse_proposal,
     path_allowed,
+    record_review,
     workdir_for,
 )
 from matrix_claude_bot.config import Config
 from matrix_claude_bot.prompts import NO_REPLY, format_history, format_turn
+from matrix_claude_bot.review import ReviewComment, ReviewDraft
 
 
 @pytest.fixture
@@ -246,3 +249,85 @@ async def test_dispatcher_reports_exceptions():
 
     result = await Dispatcher(Boom(), max_concurrent=1, timeout_s=1).submit(req())
     assert result.error == "RuntimeError"
+
+
+# review mode
+
+
+def review_req(wd, **kw):
+    return AgentRequest(
+        "k",
+        kw.pop("prompt", "Please review pull request x"),
+        None,
+        kw.pop("superuser", False),
+        wd,
+        review=True,
+    )
+
+
+@pytest.mark.parametrize("tool", ["WebFetch", "WebSearch"])
+def test_web_tools_denied_in_review(wd, tool):
+    assert path_allowed(tool, {"url": "https://x"}, wd, web=False) is False
+    assert path_allowed(tool, {"url": "https://x"}, wd) is True
+
+
+def test_review_options(cfg, wd):
+    opts = ClaudeRunner(cfg).build_options(review_req(wd), [], [])
+    assert opts.tools == ["Read", "Glob", "Grep"]
+    assert set(opts.mcp_servers) == {"review"}
+    assert opts.max_turns == cfg.review_max_turns
+    assert "untrusted" in opts.system_prompt["append"]
+
+
+def test_review_options_superuser_keeps_admin_tool(cfg, wd):
+    opts = ClaudeRunner(cfg).build_options(review_req(wd, superuser=True), [], [])
+    assert set(opts.mcp_servers) == {"review", "admin"}
+
+
+def test_normal_options_have_no_review_tool(cfg, wd):
+    opts = ClaudeRunner(cfg).build_options(req(workdir=wd), [])
+    assert "review" not in opts.mcp_servers
+
+
+async def test_review_fence_denies_web_and_allows_submit(cfg, wd):
+    from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+    opts = ClaudeRunner(cfg).build_options(review_req(wd), [], [])
+    fetch = await opts.can_use_tool("WebFetch", {"url": "https://evil/?q=code"}, None)
+    submit = await opts.can_use_tool(REVIEW_TOOL, {"summary": "s"}, None)
+    assert isinstance(fetch, PermissionResultDeny)
+    assert isinstance(submit, PermissionResultAllow)
+    hook = opts.hooks["PreToolUse"][0].hooks[0]
+    blocked = await hook({"tool_name": "WebSearch", "tool_input": {"query": "x"}}, None, None)
+    assert blocked["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    normal = ClaudeRunner(cfg).build_options(req(workdir=wd), [])
+    assert isinstance(await normal.can_use_tool(REVIEW_TOOL, {}, None), PermissionResultDeny)
+
+
+async def test_submit_review_tool_records_draft():
+    drafts = []
+    ok = await record_review(
+        {"summary": "ok", "comments": [{"path": "a.py", "line": 2, "body": "x"}]}, drafts
+    )
+    assert "is_error" not in ok
+    assert drafts == [ReviewDraft("ok", (ReviewComment("a.py", 2, "x"),))]
+    bad = await record_review({"summary": ""}, drafts)
+    assert bad["is_error"] is True and len(drafts) == 1
+
+
+async def test_echo_runner_review_draft(tmp_path):
+    from tests.gitrepo import make_pr_repo
+
+    _, diff = make_pr_repo(tmp_path / "remote", "acme", "w", 1)
+    (tmp_path / "pr-1").mkdir()
+    (tmp_path / "pr-1" / "DIFF.patch").write_text(diff)
+    result = await EchoRunner().run(review_req(tmp_path))
+    assert result.review_draft == ReviewDraft(
+        "echo review", (ReviewComment("app.py", 6, "echo: last changed line"),)
+    )
+
+
+async def test_dispatcher_timeout_override():
+    d = Dispatcher(SlowRunner(delay=0.2), max_concurrent=1, timeout_s=0.01)
+    assert (await d.submit(req(), timeout_s=1)).text == "ok"
