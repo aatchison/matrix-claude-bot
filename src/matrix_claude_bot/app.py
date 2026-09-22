@@ -10,6 +10,7 @@ from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, Protocol
 
+from matrix_claude_bot import profiles
 from matrix_claude_bot.agent import (
     AgentRequest,
     AgentResult,
@@ -17,6 +18,7 @@ from matrix_claude_bot.agent import (
     normalize_reply,
     workdir_for,
 )
+from matrix_claude_bot.botconfig import BotConfig, default_bot_config
 from matrix_claude_bot.commands import format_change
 from matrix_claude_bot.config import Config
 from matrix_claude_bot.events import (
@@ -83,6 +85,7 @@ class App:
         chat: ChatClient,
         clock: Callable[[], float] = time.time,
         github: GitHubClient | None = None,
+        bot: BotConfig | None = None,
     ) -> None:
         self._cfg = cfg
         self._state = state
@@ -91,6 +94,7 @@ class App:
         self._chat = chat
         self._clock = clock
         self._github = github
+        self._bot = bot or default_bot_config()
         self._tasks: set[asyncio.Task[None]] = set()
         self._thread_locks: dict[str, asyncio.Lock] = {}
 
@@ -171,9 +175,28 @@ class App:
         async with self._thread_locks.setdefault(key, asyncio.Lock()):
             await self._run_agent_locked(a, key)
 
+    async def _settings(
+        self, room_id: str, thread_root: str, key: str, review: bool
+    ) -> profiles.RunSettings:
+        settings = profiles.resolve(self._bot, self._state, room_id, key, review)
+        if settings.stale_model:
+            if self._state.thread_model(key) == settings.stale_model:
+                self._state.set_thread_model(key, None)
+            if self._state.room_model(room_id) == settings.stale_model:
+                self._state.set_room_model(room_id, None)
+            using = settings.model.name if settings.model else "the default model"
+            await self._chat.send_reply(
+                room_id,
+                thread_root,
+                f"Model `{settings.stale_model}` isn't available in this room anymore; "
+                f"using `{using}`.",
+            )
+        return settings
+
     async def _run_agent_locked(self, a: RunAgent, key: str) -> None:
         prompt = await self._context_prompt(a, key)
         review = self._state.get_review(key)
+        settings = await self._settings(a.room_id, a.thread_root, key, review is not None)
         request = AgentRequest(
             thread_key=key,
             prompt=prompt,
@@ -181,6 +204,7 @@ class App:
             superuser=a.superuser,
             workdir=workdir_for(self._cfg, key),
             review=review is not None,
+            settings=settings,
         )
         result = await self._dispatch(request, a.room_id)
         if a.event_id:
@@ -290,6 +314,7 @@ class App:
             superuser=a.superuser,
             workdir=workdir,
             review=True,
+            settings=await self._settings(a.room_id, a.thread_root, key, True),
         )
         result = await self._dispatch(request, a.room_id)
         await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)

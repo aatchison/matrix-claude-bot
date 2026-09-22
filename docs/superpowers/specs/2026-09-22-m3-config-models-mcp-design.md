@@ -186,12 +186,19 @@ listening on localhost.
    credential meant for that endpoint is set, and the others are blanked.
    A run through the gateway or a router never carries the real Anthropic
    key.
-7. **Stdio MCP isolation.** The Claude CLI launches stdio MCP servers,
-   which would inherit its environment, including the model credentials.
-   The bot rewrites each stdio server to
-   `env -i PATH=… HOME=<per-server tmp> <declared env…> <command> <args…>`,
-   so a third-party MCP package sees only the variables declared for it.
-   A test checks that a fake stdio MCP can't see `ANTHROPIC_API_KEY`.
+7. **Stdio MCP isolation.** The Claude CLI launches stdio MCP servers
+   with its own environment merged in, which includes the model
+   credentials. The bot launches each one through
+   `python -m matrix_claude_bot.mcp_launch --keep NAME… -- command args`,
+   which keeps only `PATH`, a per-server `HOME`, and the declared
+   variables. Declared values travel through the environment, never argv.
+   This stops accidental leaks, such as packages that log or report their
+   environment. It doesn't isolate hostile code: a stdio MCP runs as the
+   same OS user and could read the CLI's `/proc/<pid>/environ`. **Stdio
+   MCPs are trusted code.** Untrusted servers belong in their own
+   container, reached as `type: http`. Tests check that a fake stdio MCP
+   can't see `ANTHROPIC_API_KEY`, and a real Claude Code run checks that a
+   router receives only its own token.
 8. **Commands**: `model` only chooses among the profile's models, so what
    an allowed user can select (and so what data goes to which provider) is
    controlled by the config. `!model` and `!profile` need a trusted
