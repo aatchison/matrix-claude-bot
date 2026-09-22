@@ -8,6 +8,8 @@ dependencies = [
     "matrix-nio[e2e]>=0.26",
     "claude-agent-sdk>=0.2.157",
     "markdown>=3.6",
+    "pyjwt[crypto]>=2.8",
+    "aiohttp>=3.10",
 ]
 
 [project.scripts]
@@ -31,6 +33,7 @@ packages = ["src/matrix_claude_bot"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests/unit"]
+pythonpath = ["."]
 markers = ["integration: needs a running Synapse (see tests/integration)"]
 
 [tool.ruff]
