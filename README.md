@@ -30,6 +30,8 @@ in SQLite at `/data/state.db`. The Matrix credentials and E2EE store are in
   and then sees every message in it, answering when it has something to add.
   **`@bot leave`** stops that.
 - **DMs** work without mentions.
+- **`@bot review owner/repo#123`** (or a PR URL): the bot fetches the PR and
+  posts a review in the thread. See [PR reviews](#pr-reviews).
 
 ## Admin commands (superuser only)
 
@@ -44,7 +46,7 @@ commands only work in encrypted rooms, from a device the bot has verified
 | `!deny user …` / `!deny room …` | Remove from the allowlist |
 | `!allowlist` | Show the superuser, allowed users and rooms |
 | `!proposals` | List pending proposals |
-| `!confirm` / `!cancel` | Apply or discard the pending proposals in this thread |
+| `!confirm` / `!cancel` | Apply or discard the pending proposals in this thread, and post or discard its pending PR review |
 
 You can also ask in plain language ("let @bob:server use you"). Claude can
 only *propose* the change. The bot posts the exact command and applies it
@@ -55,6 +57,47 @@ and they carry no device proof.
 Invites: the bot joins when invited by the superuser or an allowed user
 (and allows that room), or when the room is already allowed. Other invites
 are rejected.
+
+## PR reviews
+
+Anyone who may use the bot can ask it to review a pull request on any repo
+the bot's GitHub App is installed on:
+
+```
+@bot review acme/widgets#42
+@bot review https://github.com/acme/widgets/pull/42
+```
+
+The bot fetches the PR, and Claude reads the diff and the code. Claude runs
+nothing and has no web access in that thread. The review appears in the
+thread with line comments. Follow-up questions in the thread continue the
+same review session.
+
+Nothing reaches GitHub until the superuser replies **`!confirm`** in the
+thread, from a verified device. The review is then posted as a comment-only
+review from `<app>[bot]`. If the PR got new commits after the review, the
+bot refuses and asks for a new review. **The bot never approves.** Its
+messages link to the PR's *Files changed* page, where a person can approve
+with GitHub's own button.
+
+### GitHub App setup
+
+1. Go to GitHub → Settings → Developer settings → GitHub Apps → New GitHub
+   App. Leave "Webhook → Active" unchecked. Set these repository
+   permissions: **Pull requests: Read and write**, **Contents: Read**,
+   **Metadata: Read**.
+2. Generate a private key, and install the App on the repos (or org) the
+   bot may review.
+3. Put the key where the bot can read it, and set the App ID:
+   ```sh
+   docker compose cp github-app.pem bot:/data/github-app.pem   # or copy into the data volume
+   echo GITHUB_APP_ID=123456 >> .env
+   docker compose up -d bot
+   ```
+   The logs should say `github=on`.
+
+Optional settings: `REVIEW_TIMEOUT_S` (600), `REVIEW_MAX_TURNS` (40), and
+`REVIEW_MAX_DIFF_BYTES` (400000).
 
 ## Local development
 
@@ -113,6 +156,13 @@ writes the same credentials keys and store format.
   enforce the folder boundary, so `/data` (Matrix token, E2EE keys) and
   Claude's session files aren't readable.
 - Allowlist changes never come from Claude directly; see admin commands above.
-- Known gap, tracked for M2 (#11): the Claude credential is in the process
-  environment. It's out of reach only because Claude has no shell. Isolate
-  it before enabling `Bash` for code review.
+- PR reviews:
+  - The GitHub App key and tokens stay in the daemon. Claude never gets them.
+  - The checkout is fetched with the token passed only through the git
+    command's environment, and `.git` is deleted afterwards.
+  - Review threads have no web tools, so private code can't be sent out.
+  - Posting needs the superuser's `!confirm`, reviews are always
+    comment-only, and approval stays a human action on GitHub.
+- The Claude credential is in the process environment. It's out of reach
+  only because Claude has no shell. #11 tracks isolating it before any
+  feature enables `Bash`.
