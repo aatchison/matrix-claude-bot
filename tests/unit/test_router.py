@@ -1,0 +1,254 @@
+import pytest
+
+from matrix_claude_bot.access import Access
+from matrix_claude_bot.config import Config
+from matrix_claude_bot.events import (
+    Invite,
+    JoinRoom,
+    Message,
+    Reaction,
+    RejectInvite,
+    Reply,
+    RunAgent,
+)
+from matrix_claude_bot.router import LEFT_THREAD, NEED_ENCRYPTION, NEED_VERIFIED, Router
+from matrix_claude_bot.state import Proposal, State, thread_key
+
+BOT = "@bot:x"
+SU = "@admin:x"
+ROOM = "!room:x"
+CFG = Config(homeserver="http://hs", bot_user_id=BOT, bot_display_name="Talos", superuser=SU)
+
+_ids = iter(range(1_000_000))
+
+
+def msg(
+    body, sender="@alice:x", room=ROOM, thread=None, mentions=(), enc=True, ver=False, dm=False
+):
+    return Message(room, f"$e{next(_ids)}", sender, body, thread, tuple(mentions), enc, ver, dm)
+
+
+def su_msg(body, **kw):
+    return msg(body, sender=SU, ver=True, **kw)
+
+
+@pytest.fixture
+def state():
+    return State(":memory:")
+
+
+@pytest.fixture
+def router(state):
+    return Router(CFG, state, Access(state, SU), clock=lambda: 1000.0)
+
+
+@pytest.fixture
+def allowed_room(state):
+    state.allow("room", ROOM)
+
+
+# invites
+
+
+def test_invite_from_superuser_joins_and_allows_room(router, state):
+    assert router.handle(Invite(ROOM, SU)) == [JoinRoom(ROOM)]
+    assert state.is_allowed("room", ROOM)
+
+
+def test_invite_from_stranger_rejected(router, state):
+    assert router.handle(Invite(ROOM, "@mallory:x")) == [RejectInvite(ROOM)]
+    assert not state.is_allowed("room", ROOM)
+
+
+def test_invite_to_allowed_room_joins_without_allowing_inviter(router, state, allowed_room):
+    assert router.handle(Invite(ROOM, "@carol:x")) == [JoinRoom(ROOM)]
+    assert not state.is_allowed("user", "@carol:x")
+
+
+def test_invite_from_allowed_user_allows_room(router, state):
+    state.allow("user", "@bob:x")
+    assert router.handle(Invite("!new:x", "@bob:x")) == [JoinRoom("!new:x")]
+    assert state.is_allowed("room", "!new:x")
+
+
+# dedupe and self
+
+
+def test_own_messages_ignored(router, allowed_room):
+    assert router.handle(msg("@bot:x hi", sender=BOT)) == []
+
+
+def test_duplicate_event_ignored(router, allowed_room):
+    ev = msg("Talos hi")
+    assert router.handle(ev)
+    assert router.handle(ev) == []
+
+
+# commands
+
+
+def test_superuser_command_runs(router, state):
+    [reply] = router.handle(su_msg("!allow user @bob:x"))
+    assert isinstance(reply, Reply) and "Allowed user @bob:x" in reply.text
+    assert state.is_allowed("user", "@bob:x")
+
+
+def test_command_reply_goes_to_thread(router):
+    [reply] = router.handle(su_msg("!allowlist", thread="$root"))
+    assert reply.thread_root == "$root"
+
+
+def test_non_superuser_command_ignored_even_in_allowed_room(router, state, allowed_room):
+    assert router.handle(msg("!allow user @mallory:x", ver=True)) == []
+    assert not state.is_allowed("user", "@mallory:x")
+
+
+def test_superuser_unverified_device_refused(router, state):
+    [reply] = router.handle(msg("!allow user @bob:x", sender=SU, ver=False))
+    assert reply.text == NEED_VERIFIED
+    assert not state.is_allowed("user", "@bob:x")
+
+
+def test_superuser_unencrypted_room_refused(router, state):
+    [reply] = router.handle(msg("!allow user @bob:x", sender=SU, enc=False, ver=True))
+    assert reply.text == NEED_ENCRYPTION
+    assert not state.is_allowed("user", "@bob:x")
+
+
+def test_malformed_command_gets_usage(router):
+    [reply] = router.handle(su_msg("!allow nonsense"))
+    assert reply.text.startswith("Usage")
+
+
+def test_commands_never_reach_agent(router, allowed_room):
+    actions = router.handle(msg("!hello Talos", mentions=(BOT,)))
+    assert not any(isinstance(a, RunAgent) for a in actions)
+
+
+# room gate and triggers
+
+
+def test_unallowed_room_ignored(router):
+    assert router.handle(msg("Talos hi", mentions=(BOT,))) == []
+
+
+def test_allowed_user_can_use_any_room(router, state):
+    state.allow("user", "@bob:x")
+    [action] = router.handle(msg("Talos hi", sender="@bob:x", room="!elsewhere:x"))
+    assert isinstance(action, RunAgent)
+
+
+def test_unmentioned_message_ignored(router, allowed_room):
+    assert router.handle(msg("just chatting")) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "mentions"),
+    [
+        ("hey", (BOT,)),
+        ("@bot:x what's up", ()),
+        ("talos: what's up", ()),
+        ("what do you think, Talos?", ()),
+    ],
+)
+def test_mention_triggers_agent(router, allowed_room, body, mentions):
+    ev = msg(body, mentions=mentions)
+    assert router.handle(ev) == [RunAgent(ROOM, ev.event_id, ev.sender, body, False)]
+
+
+def test_name_inside_word_is_not_mention(router, allowed_room):
+    assert router.handle(msg("the talosian empire")) == []
+
+
+def test_dm_triggers_without_mention(router, allowed_room):
+    [action] = router.handle(msg("hello", dm=True))
+    assert isinstance(action, RunAgent)
+
+
+def test_thread_root_used_for_threaded_message(router, allowed_room):
+    [action] = router.handle(msg("Talos more", thread="$root"))
+    assert action.thread_root == "$root"
+
+
+def test_superuser_flag_requires_trusted_event(router):
+    [trusted] = router.handle(su_msg("Talos hi"))
+    [untrusted] = router.handle(msg("Talos hi", sender=SU, ver=False))
+    assert trusted.superuser is True
+    assert untrusted.superuser is False
+
+
+# join / leave / follow
+
+
+def test_join_follows_thread_and_backfills(router, state, allowed_room):
+    ev = msg("Talos: join", thread="$root")
+    [action] = router.handle(ev)
+    assert action == RunAgent(ROOM, "$root", ev.sender, ev.body, False, backfill=True)
+    assert state.is_followed(thread_key(ROOM, "$root"))
+
+
+def test_followed_thread_triggers_without_mention(router, state, allowed_room):
+    state.follow(thread_key(ROOM, "$root"))
+    [action] = router.handle(msg("unmentioned", thread="$root"))
+    assert isinstance(action, RunAgent) and action.backfill is False
+
+
+def test_leave_unfollows(router, state, allowed_room):
+    state.follow(thread_key(ROOM, "$root"))
+    [reply] = router.handle(msg("@bot:x leave", thread="$root"))
+    assert reply == Reply(ROOM, "$root", LEFT_THREAD)
+    assert not state.is_followed(thread_key(ROOM, "$root"))
+    assert router.handle(msg("unmentioned", thread="$root")) == []
+
+
+def test_join_mid_sentence_is_a_normal_message(router, state, allowed_room):
+    [action] = router.handle(msg("should Talos join us?", thread="$root"))
+    assert action.backfill is False
+    assert not state.is_followed(thread_key(ROOM, "$root"))
+
+
+# proposals
+
+
+@pytest.fixture
+def proposal(state):
+    p = Proposal("$prop", ROOM, "$root", "allow", "user", "@dave:x", 990.0)
+    state.add_proposal(p)
+    return p
+
+
+def react(key="✅", sender=SU, ver=True, enc=True, target="$prop"):
+    return Reaction(ROOM, f"$r{next(_ids)}", sender, target, key, enc, ver)
+
+
+def test_superuser_confirms_proposal(router, state, proposal):
+    [reply] = router.handle(react())
+    assert reply.thread_root == "$root"
+    assert state.is_allowed("user", "@dave:x")
+
+
+def test_confirm_with_variation_selector(router, state, proposal):
+    router.handle(react("✔️"))
+    assert state.is_allowed("user", "@dave:x")
+
+
+@pytest.mark.parametrize(
+    "reaction",
+    [
+        react(sender="@mallory:x"),
+        react(ver=False),
+        react(enc=False),
+        react(key="👍"),
+        react(target="$other"),
+    ],
+)
+def test_untrusted_or_wrong_reaction_ignored(router, state, proposal, reaction):
+    assert router.handle(reaction) == []
+    assert not state.is_allowed("user", "@dave:x")
+
+
+def test_expired_proposal_ignored(state):
+    state.add_proposal(Proposal("$prop", ROOM, "$root", "allow", "user", "@dave:x", 0.0))
+    r = Router(CFG, state, Access(state, SU), clock=lambda: 1e9)
+    assert r.handle(react()) == []
+    assert not state.is_allowed("user", "@dave:x")

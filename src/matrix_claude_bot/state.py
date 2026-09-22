@@ -19,6 +19,7 @@ def thread_key(room_id: str, root_event_id: str) -> str:
 class Proposal:
     event_id: str
     room_id: str
+    thread_root: str
     action: ProposalAction
     kind: Kind
     target: str
@@ -31,7 +32,8 @@ CREATE TABLE IF NOT EXISTS allowlist (kind TEXT NOT NULL, target TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS sessions (thread_key TEXT PRIMARY KEY, session_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS follows (thread_key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS proposals (event_id TEXT PRIMARY KEY, room_id TEXT NOT NULL,
-    action TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, created_at REAL NOT NULL);
+    thread_root TEXT NOT NULL, action TEXT NOT NULL, kind TEXT NOT NULL,
+    target TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
 """
 
@@ -96,8 +98,8 @@ class State:
 
     def add_proposal(self, p: Proposal) -> None:
         self._db.execute(
-            "INSERT OR REPLACE INTO proposals VALUES (?, ?, ?, ?, ?, ?)",
-            (p.event_id, p.room_id, p.action, p.kind, p.target, p.created_at),
+            "INSERT OR REPLACE INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (p.event_id, p.room_id, p.thread_root, p.action, p.kind, p.target, p.created_at),
         )
 
     def pending_proposals(self, now: float, ttl_s: int) -> list[Proposal]:
