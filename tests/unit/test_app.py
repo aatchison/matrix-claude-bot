@@ -173,3 +173,23 @@ async def test_runs_in_different_threads_overlap(setup):
     await app.on_event(msg("@bot:x b"))
     await app.drain()
     assert Slow.peak == 2
+
+
+async def test_router_exception_does_not_propagate(setup, monkeypatch):
+    app, *_ = setup()
+
+    def boom(ev):
+        raise RuntimeError("bad event")
+
+    monkeypatch.setattr(app._router, "handle", boom)
+    await app.on_event(msg("@bot:x hi"))
+
+
+async def test_drain_timeout_cancels_stuck_runs(setup):
+    class Stuck:
+        async def run(self, req):
+            await asyncio.sleep(60)
+
+    app, *_ = setup(runner=Stuck())
+    await app.on_event(msg("@bot:x hi"))
+    await asyncio.wait_for(app.drain(0.05), timeout=2)

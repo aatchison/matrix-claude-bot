@@ -19,6 +19,8 @@ BUILTIN_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
 PROPOSE_TOOL = "mcp__admin__propose_allowlist_change"
 PATH_TOOLS = {"Read", "Glob", "Grep"}
 PATH_KEYS = ("file_path", "path")
+# Glob/Grep pattern arguments that are resolved against the search root.
+PATTERN_KEYS = ("pattern", "glob")
 
 
 @dataclass(frozen=True)
@@ -63,11 +65,25 @@ def normalize_reply(text: str | None) -> str | None:
     return text.strip()
 
 
+def _pattern_escapes(pattern: str) -> bool:
+    if pattern.startswith(("/", "~", "\\")):
+        return True
+    return ".." in pattern.replace("\\", "/").split("/")
+
+
 def path_allowed(tool_name: str, tool_input: dict[str, Any], workdir: Path) -> bool:
     if tool_name in ("WebFetch", "WebSearch", PROPOSE_TOOL):
         return True
     if tool_name not in PATH_TOOLS:
         return False
+    # Grep's `pattern` is a regex, not a path; only Glob's pattern and Grep's glob filter are paths.
+    pattern_keys = ("glob",) if tool_name == "Grep" else PATTERN_KEYS
+    for key in pattern_keys:
+        value = tool_input.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or _pattern_escapes(value):
+            return False
     root = workdir.resolve()
     for key in PATH_KEYS:
         value = tool_input.get(key)
