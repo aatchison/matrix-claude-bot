@@ -11,6 +11,7 @@ import sys
 from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import AgentRunner, ClaudeRunner, Dispatcher, EchoRunner
 from matrix_claude_bot.app import App
+from matrix_claude_bot.botconfig import BotConfigError, load_bot_config
 from matrix_claude_bot.config import Config, ConfigError, load_config
 from matrix_claude_bot.github import GitHubClient
 from matrix_claude_bot.matrix_client import NioChatClient
@@ -39,24 +40,31 @@ async def run() -> int:
         return 2
 
     try:
+        bot = load_bot_config(cfg.bot_config_path, os.environ)
+    except BotConfigError as err:
+        log.error("%s", err)
+        return 2
+    try:
         github = build_github(cfg)
     except OSError as err:
         log.error("GITHUB_APP_ID is set but the App key can't be read: %s", err)
         return 2
     state = State(cfg.state_path)
-    runner: AgentRunner = EchoRunner() if cfg.agent == "echo" else ClaudeRunner(cfg)
+    runner: AgentRunner = EchoRunner() if cfg.agent == "echo" else ClaudeRunner(cfg, bot)
     dispatcher = Dispatcher(
         runner, max_concurrent=cfg.max_concurrent_runs, timeout_s=cfg.run_timeout_s
     )
     chat = NioChatClient(cfg)
-    router = Router(cfg, state, Access(state, cfg.superuser))
-    app = App(cfg, state, router, dispatcher, chat, github=github)
+    router = Router(cfg, state, Access(state, cfg.superuser), bot=bot)
+    app = App(cfg, state, router, dispatcher, chat, github=github, bot=bot)
     log.info(
-        "starting as %s (agent=%s, superuser=%s, github=%s)",
+        "starting as %s (agent=%s, superuser=%s, github=%s, config=%s, profiles=%s)",
         cfg.bot_user_id,
         cfg.agent,
         cfg.superuser,
         "on" if github else "off",
+        bot.source,
+        ",".join(bot.profiles),
     )
 
     main = asyncio.create_task(chat.start(app.on_event))

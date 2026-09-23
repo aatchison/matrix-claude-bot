@@ -5,17 +5,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from matrix_claude_bot.botconfig import BotConfig, default_bot_config
 from matrix_claude_bot.config import Config
+from matrix_claude_bot.profiles import RunSettings, endpoint_key
 from matrix_claude_bot.prompts import NO_REPLY, REVIEW_PROMPT_ADDENDUM, SYSTEM_PROMPT
 from matrix_claude_bot.review import (
     ReviewComment,
     ReviewDraft,
     commentable_lines,
     draft_from_tool_args,
+)
+from matrix_claude_bot.runsettings import (
+    AGENT_TOOLS,
+    mcp_config,
+    mcp_tool_allowed,
+    model_id,
+    run_env,
+    subagent_tools,
 )
 from matrix_claude_bot.state import Kind
 
@@ -66,6 +78,9 @@ class AgentRequest:
     superuser: bool
     workdir: Path
     review: bool = False
+    settings: RunSettings | None = None
+    # In-process MCP servers built by the App for this run (e.g. the matrix builtin).
+    builtin_mcp: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -102,11 +117,18 @@ def _pattern_escapes(pattern: str) -> bool:
 
 
 def path_allowed(
-    tool_name: str, tool_input: dict[str, Any], workdir: Path, *, web: bool = True
+    tool_name: str,
+    tool_input: dict[str, Any],
+    workdir: Path,
+    *,
+    web: bool = True,
+    extra: Callable[[str], bool] | None = None,
 ) -> bool:
     if tool_name in WEB_TOOLS:
         return web
     if tool_name in (PROPOSE_TOOL, REVIEW_TOOL):
+        return True
+    if extra is not None and extra(tool_name):
         return True
     if tool_name not in PATH_TOOLS:
         return False
@@ -193,8 +215,9 @@ class EchoRunner:
 
 
 class ClaudeRunner:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, bot: BotConfig | None = None) -> None:
         self._cfg = cfg
+        self._bot = bot or default_bot_config()
 
     def build_options(
         self,
@@ -203,6 +226,7 @@ class ClaudeRunner:
         drafts: list[ReviewDraft] | None = None,
     ) -> Any:
         from claude_agent_sdk import (
+            AgentDefinition,
             ClaudeAgentOptions,
             HookMatcher,
             PermissionResultAllow,
@@ -212,6 +236,13 @@ class ClaudeRunner:
         )
 
         workdir = req.workdir
+        settings = req.settings
+        mcp_allowed = mcp_tool_allowed(settings)
+        has_subagents = bool(settings and settings.subagents)
+
+        def extra(name: str) -> bool:
+            return mcp_allowed(name) or (has_subagents and name in AGENT_TOOLS)
+
         web = not req.review
         # Review threads contain attacker-controlled PR content: no admin tools there.
         admin_tools = req.superuser and not req.review
@@ -222,13 +253,13 @@ class ClaudeRunner:
                 return PermissionResultDeny(message="not available in this session")
             if name == REVIEW_TOOL and not req.review:
                 return PermissionResultDeny(message="not available in this session")
-            if path_allowed(name, tool_input, workdir, web=web):
+            if path_allowed(name, tool_input, workdir, web=web, extra=extra):
                 return PermissionResultAllow()
             return PermissionResultDeny(message=f"{name} is not allowed here")
 
         async def pre_tool_use(input_data: Any, _id: Any, _ctx: Any) -> dict[str, Any]:
             name = input_data.get("tool_name", "")
-            if path_allowed(name, input_data.get("tool_input", {}), workdir, web=web):
+            if path_allowed(name, input_data.get("tool_input", {}), workdir, web=web, extra=extra):
                 return {}
             return {
                 "hookSpecificOutput": {
@@ -271,8 +302,34 @@ class ClaudeRunner:
 
             mcp_servers["admin"] = create_sdk_mcp_server("admin", tools=[propose])
 
+        agents: dict[str, Any] | None = None
+        if settings is not None:
+            for server in settings.mcp:
+                if server.type == "builtin":
+                    if server.name in req.builtin_mcp:
+                        mcp_servers[server.name] = req.builtin_mcp[server.name]
+                else:
+                    mcp_servers[server.name] = mcp_config(server)
+            if settings.subagents:
+                tools.append("Agent")
+                agents = {}
+                for a in settings.subagents:
+                    sub_model = self._bot.models.get(a.model) if a.model else None
+                    same_endpoint = sub_model is not None and endpoint_key(
+                        sub_model
+                    ) == endpoint_key(settings.model)
+                    agents[a.name] = AgentDefinition(
+                        description=a.description,
+                        prompt=a.prompt,
+                        tools=subagent_tools(a.tools, set(tools), settings),
+                        model=model_id(sub_model) if same_endpoint else "inherit",
+                    )
+        model = settings.model if settings else None
         return ClaudeAgentOptions(
             tools=tools,
+            model=model_id(model),
+            env=run_env(model, self._bot.gateway, os.environ),
+            agents=agents,
             allowed_tools=[],
             system_prompt={
                 "type": "preset",
