@@ -210,3 +210,13 @@ async def test_subagent_tool_fence(ops_options, tmp_path):
     opts = ops_options()
     assert isinstance(await opts.can_use_tool("Agent", {}, None), PermissionResultAllow)
     assert isinstance(await opts.can_use_tool("mcp__docs__delete", {}, None), PermissionResultDeny)
+
+
+def test_fence_blocks_create_thread_in_review():
+    state = State(":memory:")
+    key = thread_key("!ops:x", "$t")
+    normal = mcp_tool_allowed(profiles.resolve(BOT, state, "!ops:x", key, review=False))
+    review = mcp_tool_allowed(profiles.resolve(BOT, state, "!ops:x", key, review=True))
+    assert normal("mcp__matrix__create_thread")
+    assert not review("mcp__matrix__create_thread")
+    assert review("mcp__matrix__search_messages")

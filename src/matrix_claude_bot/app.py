@@ -33,6 +33,7 @@ from matrix_claude_bot.events import (
     RunReview,
 )
 from matrix_claude_bot.github import GitHubClient, GitHubError, NoAccess, NotFound
+from matrix_claude_bot.matrix_tools import MatrixToolContext, RateLimiter, build_matrix_server
 from matrix_claude_bot.prompts import format_context, format_turn
 from matrix_claude_bot.review import (
     PrRef,
@@ -97,6 +98,7 @@ class App:
         self._bot = bot or default_bot_config()
         self._tasks: set[asyncio.Task[None]] = set()
         self._thread_locks: dict[str, asyncio.Lock] = {}
+        self._create_limiter = RateLimiter()
 
     async def on_event(self, ev: Event) -> None:
         try:
@@ -193,6 +195,24 @@ class App:
             )
         return settings
 
+    def _builtin_mcp(
+        self, settings: profiles.RunSettings, room_id: str, requester: str
+    ) -> dict[str, Any]:
+        servers: dict[str, Any] = {}
+        for server in settings.mcp:
+            if server.type == "builtin" and server.name == "matrix":
+                ctx = MatrixToolContext(
+                    self._chat,
+                    self._state,
+                    room_id,
+                    requester,
+                    settings.review,
+                    self._create_limiter,
+                    self._clock,
+                )
+                servers["matrix"] = build_matrix_server(ctx, server)
+        return servers
+
     async def _run_agent_locked(self, a: RunAgent, key: str) -> None:
         prompt = await self._context_prompt(a, key)
         review = self._state.get_review(key)
@@ -205,6 +225,7 @@ class App:
             workdir=workdir_for(self._cfg, key),
             review=review is not None,
             settings=settings,
+            builtin_mcp=self._builtin_mcp(settings, a.room_id, a.sender),
         )
         result = await self._dispatch(request, a.room_id)
         if a.event_id:
@@ -314,7 +335,8 @@ class App:
             superuser=a.superuser,
             workdir=workdir,
             review=True,
-            settings=await self._settings(a.room_id, a.thread_root, key, True),
+            settings=(settings := await self._settings(a.room_id, a.thread_root, key, True)),
+            builtin_mcp=self._builtin_mcp(settings, a.room_id, a.sender),
         )
         result = await self._dispatch(request, a.room_id)
         await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)
