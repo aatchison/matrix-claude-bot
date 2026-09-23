@@ -343,6 +343,7 @@ class ClaudeRunner:
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool_use])]},
             mcp_servers=mcp_servers,
             setting_sources=[],
+            cli_path=self._cfg.claude_cli_path,
         )
 
     async def run(self, req: AgentRequest) -> AgentResult:

@@ -4,6 +4,7 @@ x-bot: &bot
   build:
     context: .
     dockerfile: docker/Dockerfile
+    target: bot
   image: matrix-claude-bot:dev
   env_file:
     - path: .env
@@ -12,6 +13,7 @@ x-bot: &bot
     - data:/data
     - claude-home:/home/bot/.claude
     - work:/work
+    - ./config:/config:ro
 
 services:
   bot:
@@ -24,6 +26,22 @@ services:
     <<: *bot
     profiles: [tools]
     entrypoint: ["python", "-m", "matrix_claude_bot.setup_cli"]
+
+  # LiteLLM gateway for type: openai models (see config/bot.yaml `gateway:`).
+  # Upstream keys go in its environment only, e.g. via .local/gateway.env.
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: gateway
+    image: matrix-claude-bot-gateway:dev
+    profiles: [gateway]
+    restart: unless-stopped
+    env_file:
+      - path: .local/gateway.env
+        required: false
+    volumes:
+      - ./config:/config:ro
 
   synapse:
     image: matrixdotorg/synapse:v1.161.0

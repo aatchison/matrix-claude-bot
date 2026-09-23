@@ -35,7 +35,7 @@ def test_example_config_loads():
     assert set(cfg.models) == {"opus", "sonnet", "gpt"}
     assert cfg.gateway.url == "http://gateway:4000"
     assert cfg.gateway.key.value == "gw-secret"
-    assert cfg.models["gpt"].api_key.value == "sk-openai"
+    assert cfg.models["gpt"].api_key_ref == "secret:OPENAI_API_KEY"
     assert cfg.profile_for_room("!any:x").default_model == "opus"
 
 
@@ -43,6 +43,12 @@ def test_secret_repr_hides_value():
     cfg = load_bot_config(EXAMPLE, ENV)
     assert "gw-secret" not in repr(cfg)
     assert "sk-openai" not in repr(cfg.models["gpt"])
+
+
+def test_bot_does_not_need_upstream_openai_key():
+    env = {k: v for k, v in ENV.items() if k != "OPENAI_API_KEY"}
+    cfg = load_bot_config(EXAMPLE, env)
+    assert cfg.models["gpt"].api_key_ref == "secret:OPENAI_API_KEY"
 
 
 def test_missing_file_gives_default():

@@ -27,6 +27,7 @@ jobs:
         with:
           context: .
           file: docker/Dockerfile
+          target: bot
           push: false
           tags: matrix-claude-bot:ci
           cache-from: type=gha
@@ -49,3 +50,23 @@ jobs:
       - run: uv run pytest tests/integration -v
       - if: failure()
         run: docker compose logs synapse
+
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: gateway
+          load: true
+          tags: matrix-claude-bot-gateway:dev
+          cache-from: type=gha,scope=gateway
+          cache-to: type=gha,scope=gateway,mode=max
+      - run: uv run pytest -m gateway tests/gateway -v
