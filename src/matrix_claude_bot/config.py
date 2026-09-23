@@ -35,6 +35,7 @@ class Config:
     review_max_turns: int = 40
     review_max_diff_bytes: int = 400_000
     bot_config_path: Path = Path("/config/bot.yaml")
+    claude_cli_path: str | None = None  # None: the CLI bundled with claude-agent-sdk
 
     @property
     def github_enabled(self) -> bool:
@@ -93,6 +94,8 @@ def load_config(env: Mapping[str, str]) -> Config:
         kwargs["data_dir"] = Path(env["DATA_DIR"])
     if "WORK_DIR" in env:
         kwargs["work_dir"] = Path(env["WORK_DIR"])
+    if env.get("CLAUDE_CLI_PATH"):
+        kwargs["claude_cli_path"] = env["CLAUDE_CLI_PATH"]
     if env.get("BOT_CONFIG"):
         kwargs["bot_config_path"] = Path(env["BOT_CONFIG"])
     if "GITHUB_APP_KEY_PATH" in env:

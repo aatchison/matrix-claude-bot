@@ -35,7 +35,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests/unit"]
 pythonpath = ["."]
-markers = ["integration: needs a running Synapse (see tests/integration)"]
+markers = [
+    "integration: needs a running Synapse (see tests/integration)",
+    "gateway: needs Docker and the gateway image (see tests/gateway)",
+]
 
 [tool.ruff]
 line-length = 100

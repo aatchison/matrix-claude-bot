@@ -49,7 +49,9 @@ class ModelCfg:
     model: str
     base_url: str | None = None
     auth_token: Secret | None = None  # anthropic-type routers
-    api_key: Secret | None = None  # openai-type upstream key (gateway only)
+    # openai-type upstream key: only a reference here ("secret:NAME" / "file:PATH");
+    # the gateway resolves it, so the bot process never holds upstream keys.
+    api_key_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,22 @@ class _Resolver:
             self.problems.append(f"{where}: can't read file {ref} ({err.strerror})")
             return None
 
+    def reference(self, raw: Any, where: str) -> str | None:
+        """Validate a secret reference without resolving it."""
+        if raw is None:
+            return None
+        if isinstance(raw, dict) and len(raw) == 1 and next(iter(raw)) in ("secret", "file"):
+            kind, ref = next(iter(raw.items()))
+            return f"{kind}:{ref}"
+        self.problems.append(
+            f"{where}: must be {{secret: NAME}} or {{file: PATH}}, not an inline value"
+        )
+        return None
+
+    def resolve_ref(self, ref: str, where: str) -> str | None:
+        kind, _, name = ref.partition(":")
+        return self._lookup(kind, name, where)
+
     def value(self, raw: Any, where: str) -> Secret | None:
         if raw is None:
             return None
@@ -191,6 +209,8 @@ def parse_bot_config(data: Any, env: Mapping[str, str], source: str = "") -> Bot
     gateway = None
     if (g := root.get("gateway")) is not None:
         g = _mapping(g, "gateway", problems)
+        if g.get("upstream_api", "chat_completions") not in ("chat_completions", "responses"):
+            problems.append("gateway.upstream_api must be chat_completions or responses")
         key = r.value(g.get("key"), "gateway.key")
         if not g.get("url"):
             problems.append("gateway.url is required")
@@ -220,7 +240,7 @@ def parse_bot_config(data: Any, env: Mapping[str, str], source: str = "") -> Bot
             model=str(m["model"]),
             base_url=str(m["base_url"]).rstrip("/") if m.get("base_url") else None,
             auth_token=r.value(m.get("auth_token"), f"{where}.auth_token"),
-            api_key=r.value(m.get("api_key"), f"{where}.api_key"),
+            api_key_ref=r.reference(m.get("api_key"), f"{where}.api_key"),
         )
     if (
         any(m.type == "openai" for m in models.values())
