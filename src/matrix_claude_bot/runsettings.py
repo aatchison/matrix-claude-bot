@@ -87,9 +87,13 @@ def mcp_tool_allowed(settings: RunSettings | None) -> Callable[[str], bool]:
     """Fence check for mcp__<server>__<tool> names in this run."""
     servers = {s.name: s for s in settings.mcp} if settings else {}
 
+    review = bool(settings and settings.review)
+
     def allowed(tool_name: str) -> bool:
         parts = tool_name.split("__", 2)
         if len(parts) != 3 or parts[0] != "mcp" or parts[1] not in servers:
+            return False
+        if review and tool_name == "mcp__matrix__create_thread":
             return False
         return servers[parts[1]].allows(parts[2])
 

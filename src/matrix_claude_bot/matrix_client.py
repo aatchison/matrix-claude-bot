@@ -18,6 +18,7 @@ from nio import (
     MatrixRoom,
     MegolmEvent,
     RoomGetEventResponse,
+    RoomMessagesResponse,
     RoomMessageText,
     RoomSendResponse,
     SyncError,
@@ -221,6 +222,42 @@ class NioChatClient:
         if isinstance(event, MegolmEvent):
             return self.client.decrypt_event(event)
         return event
+
+    async def is_member(self, room_id: str, user_id: str) -> bool:
+        room = self.client.rooms.get(room_id)
+        return room is not None and user_id in room.users
+
+    async def send_message(self, room_id: str, text: str) -> str:
+        content = {
+            "msgtype": "m.text",
+            "body": text,
+            "format": "org.matrix.custom.html",
+            "formatted_body": markdown.markdown(text, extensions=["fenced_code", "tables"]),
+        }
+        return await self._send(room_id, content)
+
+    async def recent_messages(self, room_id: str, limit: int = 500) -> list[HistoryItem]:
+        """The room's latest `limit` text messages, oldest first. In memory only."""
+        items: list[HistoryItem] = []
+        start = self.client.next_batch or ""
+        while len(items) < limit:
+            resp = await self.client.room_messages(room_id, start=start, limit=100)
+            if not isinstance(resp, RoomMessagesResponse) or not resp.chunk:
+                break
+            for raw in resp.chunk:
+                ev = self._plain(raw)
+                if isinstance(ev, RoomMessageText):
+                    rel = ev.source.get("content", {}).get("m.relates_to") or {}
+                    if rel.get("rel_type") == "m.replace":
+                        continue
+                    root = rel.get("event_id") if rel.get("rel_type") == "m.thread" else None
+                    items.append(
+                        HistoryItem(ev.event_id, ev.sender, _strip_reply_fallback(ev.body), root)
+                    )
+            if not resp.end or resp.end == start:
+                break
+            start = resp.end
+        return list(reversed(items[:limit]))
 
     async def get_message(self, room_id: str, event_id: str) -> HistoryItem | None:
         resp = await self.client.room_get_event(room_id, event_id)

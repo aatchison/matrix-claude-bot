@@ -23,6 +23,7 @@ class HistoryItem:
     event_id: str
     sender: str
     body: str
+    thread_root: str | None = None
 
 
 @dataclass(frozen=True)
