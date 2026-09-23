@@ -140,6 +140,15 @@ def test_secret_file_and_interpolation(tmp_path):
         ),
         (base(mcp_servers={"Bad Name": {"type": "http"}}), "invalid name"),
         (base(mcp_servers={"other": {"type": "builtin"}}), "unknown builtin"),
+        (base(mcp_servers={"review": {"type": "http", "url": "u", "tools": ["*"]}}), "reserved"),
+        (
+            base(mcp_servers={"admin": {"type": "stdio", "command": "x", "tools": ["*"]}}),
+            "reserved",
+        ),
+        (
+            base(mcp_servers={"matrix": {"type": "http", "url": "u", "tools": ["*"]}}),
+            "use type: builtin",
+        ),
         (base(rooms={"general": "default"}), "isn't a room id"),
         (base(rooms={"!r:x": "ops"}), "unknown profile 'ops'"),
         (base(extra=1), "unknown top-level key 'extra'"),

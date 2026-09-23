@@ -65,3 +65,28 @@ def test_render_errors():
             },
             {"GK": "g"},
         )
+
+
+@pytest.mark.parametrize(
+    ("gateway", "env"),
+    [
+        (None, {}),
+        ({"url": "http://gw"}, {}),
+        ({"url": "http://gw", "key": {"secret": "GK"}}, {"GK": ""}),
+    ],
+)
+def test_gateway_refuses_to_run_without_a_key(gateway, env):
+    data = {
+        "models": {
+            "gpt": {
+                "type": "openai",
+                "model": "m",
+                "base_url": "http://u/v1",
+                "api_key": {"secret": "UK"},
+            }
+        }
+    }
+    if gateway is not None:
+        data["gateway"] = gateway
+    with pytest.raises(BotConfigError, match="gateway.key is required"):
+        render(data, {"UK": "u", **env})

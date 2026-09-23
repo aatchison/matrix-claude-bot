@@ -262,3 +262,39 @@ async def test_drain_timeout_cancels_stuck_runs(setup):
     app, *_ = setup(runner=Stuck())
     await app.on_event(msg("@bot:x hi"))
     await asyncio.wait_for(app.drain(0.05), timeout=2)
+
+
+async def test_endpoint_change_via_room_default_resets_session(tmp_path):
+    from matrix_claude_bot.botconfig import parse_bot_config
+
+    bot = parse_bot_config(
+        {
+            "models": {
+                "opus": {"type": "anthropic", "model": "claude-opus-5-5"},
+                "router": {"type": "anthropic", "model": "m", "base_url": "https://r"},
+            },
+            "profiles": {"default": {"models": ["opus", "router"]}},
+        },
+        {},
+    )
+    cfg = Config("http://hs", BOT, "bot", SU, data_dir=tmp_path, work_dir=tmp_path / "w")
+    state = State(":memory:")
+    state.allow("room", ROOM)
+    runner = RecordingRunner()
+    chat = FakeChat()
+    app = App(
+        cfg,
+        state,
+        Router(cfg, state, Access(state, SU), bot=bot),
+        Dispatcher(runner, max_concurrent=1, timeout_s=5),
+        chat,
+        bot=bot,
+    )
+    first = msg("@bot:x hi")
+    await send(app, first)
+    key = thread_key(ROOM, first.event_id)
+    assert state.get_session(key) is not None
+    state.set_room_model(ROOM, "router")  # what !model router does: no thread override
+    await send(app, msg("@bot:x again", thread=first.event_id))
+    assert runner.requests[-1].resume is None  # fresh session on the new endpoint
+    assert runner.requests[-1].settings.model.name == "router"

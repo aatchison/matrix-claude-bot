@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS processed (event_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dms (room_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS room_settings (room_id TEXT PRIMARY KEY, profile TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS thread_models (thread_key TEXT PRIMARY KEY, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS session_endpoints (thread_key TEXT PRIMARY KEY, endpoint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_seen (thread_key TEXT PRIMARY KEY, event_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reviews (thread_key TEXT PRIMARY KEY, room_id TEXT NOT NULL,
     thread_root TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
@@ -147,6 +148,19 @@ class State:
 
     def clear_session(self, thread_key: str) -> None:
         self._db.execute("DELETE FROM sessions WHERE thread_key = ?", (thread_key,))
+
+    def session_endpoint(self, thread_key: str) -> str | None:
+        row = self._db.execute(
+            "SELECT endpoint FROM session_endpoints WHERE thread_key = ?", (thread_key,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_session_endpoint(self, thread_key: str, endpoint: str) -> None:
+        self._db.execute(
+            "INSERT INTO session_endpoints VALUES (?, ?) "
+            "ON CONFLICT(thread_key) DO UPDATE SET endpoint = excluded.endpoint",
+            (thread_key, endpoint),
+        )
 
     def clear_seen(self, thread_key: str) -> None:
         self._db.execute("DELETE FROM thread_seen WHERE thread_key = ?", (thread_key,))
