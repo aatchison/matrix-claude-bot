@@ -32,6 +32,11 @@ in SQLite at `/data/state.db`. The Matrix credentials and E2EE store are in
 - **DMs** work without mentions.
 - **`@bot review owner/repo#123`** (or a PR URL): the bot fetches the PR and
   posts a review in the thread. See [PR reviews](#pr-reviews).
+- **`@bot model`** lists the models this room allows, and **`@bot model <name>`**
+  switches the current thread. See [Configuration](#configuration).
+- The bot has room tools of its own. It can read another thread in the room,
+  search recent room messages, and **start a new thread with a summary**
+  ("summarize this into a new thread").
 
 ## Admin commands (superuser only)
 
@@ -47,6 +52,8 @@ commands only work in encrypted rooms, from a device the bot has verified
 | `!allowlist` | Show the superuser, allowed users and rooms |
 | `!proposals` | List pending proposals |
 | `!confirm` / `!cancel` | Apply or discard the pending proposals in this thread, and post or discard its pending PR review |
+| `!model [name]` | Show or set this room's default model |
+| `!profile [name]` | Show or set this room's profile |
 
 You can also ask in plain language ("let @bob:server use you"). Claude can
 only *propose* the change. The bot posts the exact command and applies it
@@ -57,6 +64,63 @@ and they carry no device proof.
 Invites: the bot joins when invited by the superuser or an allowed user
 (and allows that room), or when the room is already allowed. Other invites
 are rejected.
+
+## Configuration
+
+Models, MCP servers, subagents and per-room profiles live in one YAML file,
+`config/bot.yaml`. It's mounted at `/config/bot.yaml` (compose) and becomes
+a ConfigMap in k8s. See [`examples/bot.yaml`](examples/bot.yaml) for every
+option. Without the file, the bot uses Claude Code's default model and the
+built-in `matrix` tools.
+
+**Secrets are never written in the file.**
+- `{secret: NAME}` reads an environment variable.
+- `{file: /secrets/x}` reads a mounted file.
+- `"Bearer ${secret:NAME}"` interpolates inside strings.
+
+In k8s, those come from Secrets. A secret that's missing stops startup with
+its name in the error.
+
+**Profiles** decide what each room gets:
+
+```yaml
+profiles:
+  default: {models: [opus, sonnet], default_model: opus, mcp: [matrix]}
+  ops:     {models: [opus, sonnet, gpt], mcp: [matrix, k8s], subagents: [k8s-expert]}
+rooms:
+  "!abc:server": ops          # unlisted rooms use default; !profile overrides at runtime
+```
+
+**Models**
+- `type: anthropic` covers Anthropic, Bedrock or Vertex through Claude Code,
+  or any Anthropic-format router (`base_url` plus `auth_token`).
+- `type: openai` covers any OpenAI-compatible endpoint (OpenAI, vLLM, Ollama,
+  OpenRouter, internal routers). These go through the **gateway** sidecar,
+  which is LiteLLM translating Anthropic's API to OpenAI's.
+  - Upstream keys live only in the gateway container (`.local/gateway.env`),
+    never in the bot.
+  - Start it with `docker compose --profile gateway up -d gateway`.
+  - Non-Claude models behind the gateway handle chat fine. Tool use (file
+    reads, MCP, reviews) depends on the model, and `@bot model` flags those
+    entries.
+  - Switching a thread to a model on a different endpoint starts a fresh
+    session, which re-reads the thread.
+
+**MCP servers**
+- `type: http`/`sse` (remote), `type: stdio` (run in the bot container,
+  e.g. `npx …`/`uvx …`), and the built-in `matrix` server.
+- Each server's tools must be listed in `tools:`, or given as `["*"]`
+  explicitly.
+- Stdio servers only get the environment variables declared for them, so
+  they don't see the model credentials. **Treat stdio servers as trusted
+  code:** they run as the bot's OS user. Run anything untrusted as its own
+  container and connect to it as `type: http`.
+- In PR review threads, only servers marked `allow_in_reviews: true` are
+  available, because an MCP that can send data out could leak private code.
+
+**Subagents** are Claude subagents with their own prompt, tools and model.
+Claude can delegate to them within a thread. Their tools are always a subset
+of what the thread allows.
 
 ## PR reviews
 
@@ -163,6 +227,10 @@ writes the same credentials keys and store format.
   - Review threads have no web tools, so private code can't be sent out.
   - Posting needs the superuser's `!confirm`, reviews are always
     comment-only, and approval stays a human action on GitHub.
+- Every run sets all model credential variables explicitly, and only the
+  one for that run's endpoint is non-empty. A router or the gateway never
+  receives the real Anthropic key. Upstream OpenAI-compatible keys exist
+  only in the gateway container.
 - The Claude credential is in the process environment. It's out of reach
   only because Claude has no shell. #11 tracks isolating it before any
   feature enables `Bash`.
