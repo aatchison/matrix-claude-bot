@@ -10,6 +10,7 @@ dependencies = [
     "markdown>=3.6",
     "pyjwt[crypto]>=2.8",
     "aiohttp>=3.10",
+    "pyyaml>=6",
 ]
 
 [project.scripts]

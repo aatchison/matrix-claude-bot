@@ -1,0 +1,46 @@
+# Example bot config. Mount as /config/bot.yaml (compose: ./config/bot.yaml; k8s: a ConfigMap).
+# Secrets are never written here: {secret: NAME} reads an environment variable,
+# {file: PATH} reads a mounted file, and "${secret:NAME}" interpolates inside strings.
+
+# Needed only for type: openai models. Runs as the `gateway` sidecar (LiteLLM).
+gateway:
+  url: http://gateway:4000
+  key: {secret: GATEWAY_KEY}          # shared by bot and gateway; not an upstream key
+
+models:
+  opus:   {type: anthropic, model: claude-opus-5-5}   # uses ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN
+  sonnet: {type: anthropic, model: claude-sonnet-5}
+  # An Anthropic-format router (e.g. a LiteLLM or internal gateway you already run):
+  # router: {type: anthropic, model: claude-sonnet-5, base_url: https://llm.internal,
+  #          auth_token: {secret: ROUTER_TOKEN}}
+  gpt:    {type: openai, model: gpt-5, base_url: https://api.openai.com/v1,
+           api_key: {secret: OPENAI_API_KEY}}  # this key goes to the gateway only
+
+mcp_servers:
+  matrix: {type: builtin}                        # fetch_thread, search_messages, create_thread
+  # linear:
+  #   type: http
+  #   url: https://mcp.linear.app/mcp
+  #   headers: {Authorization: "Bearer ${secret:LINEAR_TOKEN}"}
+  #   tools: [list_issues, get_issue]
+  # k8s:
+  #   type: stdio
+  #   command: npx
+  #   args: [-y, kubernetes-mcp-server, --read-only]
+  #   env: {KUBECONFIG: {file: /secrets/kubeconfig}}
+  #   tools: ["*"]
+  #   allow_in_reviews: false
+
+subagents: {}
+  # k8s-expert:
+  #   description: Answers Kubernetes questions using the cluster MCP.
+  #   prompt: You are a Kubernetes specialist. Prefer read-only investigation.
+  #   tools: [Read, Grep, "mcp__k8s__*"]
+  #   model: sonnet
+
+profiles:
+  default: {models: [opus, sonnet, gpt], default_model: opus, mcp: [matrix]}
+  # ops:   {models: [opus, sonnet], default_model: sonnet, mcp: [matrix, k8s], subagents: [k8s-expert]}
+
+rooms: {}
+  # "!roomid:server": ops
