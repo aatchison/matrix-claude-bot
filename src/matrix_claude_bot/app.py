@@ -197,8 +197,9 @@ class App:
 
     def _builtin_mcp(
         self, settings: profiles.RunSettings, room_id: str, requester: str
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], MatrixToolContext | None]:
         servers: dict[str, Any] = {}
+        ctx = None
         for server in settings.mcp:
             if server.type == "builtin" and server.name == "matrix":
                 ctx = MatrixToolContext(
@@ -211,7 +212,13 @@ class App:
                     self._clock,
                 )
                 servers["matrix"] = build_matrix_server(ctx, server)
-        return servers
+        return servers, ctx
+
+    def _builtin_kwargs(
+        self, settings: profiles.RunSettings, room_id: str, requester: str
+    ) -> dict[str, Any]:
+        servers, ctx = self._builtin_mcp(settings, room_id, requester)
+        return {"builtin_mcp": servers, "matrix_ctx": ctx}
 
     async def _run_agent_locked(self, a: RunAgent, key: str) -> None:
         prompt = await self._context_prompt(a, key)
@@ -225,7 +232,7 @@ class App:
             workdir=workdir_for(self._cfg, key),
             review=review is not None,
             settings=settings,
-            builtin_mcp=self._builtin_mcp(settings, a.room_id, a.sender),
+            **self._builtin_kwargs(settings, a.room_id, a.sender),
         )
         result = await self._dispatch(request, a.room_id)
         if a.event_id:
@@ -336,7 +343,7 @@ class App:
             workdir=workdir,
             review=True,
             settings=(settings := await self._settings(a.room_id, a.thread_root, key, True)),
-            builtin_mcp=self._builtin_mcp(settings, a.room_id, a.sender),
+            **self._builtin_kwargs(settings, a.room_id, a.sender),
         )
         result = await self._dispatch(request, a.room_id)
         await self._handle_result(a.room_id, a.thread_root, key, a.superuser, result, review)

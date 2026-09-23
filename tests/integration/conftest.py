@@ -29,6 +29,7 @@ from matrix_claude_bot import setup_cli
 from matrix_claude_bot.access import Access
 from matrix_claude_bot.agent import Dispatcher, EchoRunner
 from matrix_claude_bot.app import App
+from matrix_claude_bot.botconfig import BotConfig
 from matrix_claude_bot.config import Config
 from matrix_claude_bot.github import GitHubClient
 from matrix_claude_bot.matrix_client import NioChatClient, client_config
@@ -226,7 +227,9 @@ class GitHubFixture:
 
 
 @contextlib.asynccontextmanager
-async def running_harness(tmp_path, monkeypatch, github: GitHubFixture | None = None):
+async def running_harness(
+    tmp_path, monkeypatch, github: GitHubFixture | None = None, bot: BotConfig | None = None
+):
     admin = await TestUser.create("admin", tmp_path / "admin")
     carol = await TestUser.create("carol", tmp_path / "carol")
 
@@ -265,10 +268,11 @@ async def running_harness(tmp_path, monkeypatch, github: GitHubFixture | None = 
     app = App(
         cfg,
         state,
-        Router(cfg, state, Access(state, cfg.superuser)),
+        Router(cfg, state, Access(state, cfg.superuser), bot=bot),
         Dispatcher(EchoRunner(), max_concurrent=2, timeout_s=10),
         chat,
         github=client,
+        bot=bot,
     )
     bot_task = asyncio.create_task(chat.start(app.on_event))
     admin.start()
@@ -307,3 +311,25 @@ def github_fixture(tmp_path) -> GitHubFixture:
 async def review_harness(tmp_path, monkeypatch, github_fixture):
     async with running_harness(tmp_path, monkeypatch, github_fixture) as h:
         yield h, github_fixture
+
+
+@pytest.fixture
+async def config_harness(tmp_path, monkeypatch):
+    from matrix_claude_bot.botconfig import parse_bot_config
+
+    bot = parse_bot_config(
+        {
+            "models": {
+                "opus": {"type": "anthropic", "model": "claude-opus-5-5"},
+                "sonnet": {"type": "anthropic", "model": "claude-sonnet-5"},
+            },
+            "mcp_servers": {"matrix": {"type": "builtin"}},
+            "profiles": {
+                "default": {"models": ["opus", "sonnet"], "mcp": ["matrix"]},
+                "quiet": {"models": ["sonnet"], "mcp": []},
+            },
+        },
+        {},
+    )
+    async with running_harness(tmp_path, monkeypatch, bot=bot) as h:
+        yield h

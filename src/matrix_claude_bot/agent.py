@@ -81,6 +81,8 @@ class AgentRequest:
     settings: RunSettings | None = None
     # In-process MCP servers built by the App for this run (e.g. the matrix builtin).
     builtin_mcp: dict[str, Any] = field(default_factory=dict)
+    # The matrix tools' context, so EchoRunner can exercise them without an SDK session.
+    matrix_ctx: Any = None
 
 
 @dataclass
@@ -197,6 +199,14 @@ class EchoRunner:
                     proposals.append(parsed)
         if "shh" in last:
             return AgentResult(NO_REPLY, session, proposals=proposals)
+        if "make thread:" in last and req.matrix_ctx is not None:
+            from matrix_claude_bot.matrix_tools import create_thread
+
+            title, _, seed = last.split("make thread:", 1)[1].partition("|")
+            out = await create_thread(
+                req.matrix_ctx, {"title": title.strip(), "seed": seed.strip()}
+            )
+            return AgentResult(f"echo: {out['content'][0]['text']}", session)
         text = f"echo: {last}"
         if req.prompt.startswith("Thread messages since you last replied:"):
             context = req.prompt.split("\n\n", 1)[0].splitlines()[1:]
