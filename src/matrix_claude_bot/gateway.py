@@ -36,8 +36,11 @@ def render(data: Any, env: Mapping[str, str]) -> tuple[dict[str, Any], dict[str,
     gw = _mapping(root.get("gateway"), "gateway", problems)
     key = r.value(gw.get("key"), "gateway.key")
     exec_env: dict[str, str] = {}
-    if key is not None:
+    if key is not None and key.value:
         exec_env[MASTER_KEY_VAR] = key.value
+    elif not any(p.startswith("gateway.key") for p in problems):
+        # Without a master key LiteLLM serves unauthenticated requests with our upstream keys.
+        problems.append("gateway.key is required (the gateway refuses to run without auth)")
     model_list = []
     for name, m in _mapping(root.get("models"), "models", problems).items():
         if not isinstance(m, dict) or m.get("type") != "openai":

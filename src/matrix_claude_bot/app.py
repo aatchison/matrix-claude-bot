@@ -220,10 +220,29 @@ class App:
         servers, ctx = self._builtin_mcp(settings, room_id, requester)
         return {"builtin_mcp": servers, "matrix_ctx": ctx}
 
+    def _match_endpoint(self, key: str, settings: profiles.RunSettings) -> None:
+        """Sessions don't carry across providers: reset if this run's endpoint changed.
+
+        Covers every way the model can change (thread `model`, `!model`, `!profile`,
+        or a config edit), not just the thread command.
+        """
+        endpoint = "|".join(profiles.endpoint_key(settings.model))
+        previous = self._state.session_endpoint(key)
+        if previous is not None and previous != endpoint:
+            self._state.clear_session(key)
+            self._state.clear_seen(key)
+        self._state.set_session_endpoint(key, endpoint)
+
+    async def _review_settings(self, a: RunReview, key: str) -> profiles.RunSettings:
+        settings = await self._settings(a.room_id, a.thread_root, key, True)
+        self._match_endpoint(key, settings)
+        return settings
+
     async def _run_agent_locked(self, a: RunAgent, key: str) -> None:
-        prompt = await self._context_prompt(a, key)
         review = self._state.get_review(key)
         settings = await self._settings(a.room_id, a.thread_root, key, review is not None)
+        self._match_endpoint(key, settings)
+        prompt = await self._context_prompt(a, key)
         request = AgentRequest(
             thread_key=key,
             prompt=prompt,
@@ -335,6 +354,7 @@ class App:
             key, a.room_id, a.thread_root, a.owner, a.repo, a.number, ws.head_sha, str(ws.root)
         )
         review = self._state.get_review(key)
+        settings = await self._review_settings(a, key)  # may reset the session: do it first
         request = AgentRequest(
             thread_key=key,
             prompt=review_prompt(ref, ws, workdir, a.sender),
@@ -342,7 +362,7 @@ class App:
             superuser=a.superuser,
             workdir=workdir,
             review=True,
-            settings=(settings := await self._settings(a.room_id, a.thread_root, key, True)),
+            settings=settings,
             **self._builtin_kwargs(settings, a.room_id, a.sender),
         )
         result = await self._dispatch(request, a.room_id)

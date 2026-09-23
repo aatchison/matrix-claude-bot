@@ -23,6 +23,7 @@ TOOL_RE = re.compile(r"^(\*|[A-Za-z0-9_.-]+)$")
 SUBAGENT_TOOL_RE = re.compile(r"^(mcp__[a-z][a-z0-9_-]*__(\*|[A-Za-z0-9_.-]+)|[A-Z][A-Za-z]+)$")
 INTERP_RE = re.compile(r"\$\{(secret|file):([^}]+)\}")
 BUILTIN_SERVERS = {"matrix"}
+RESERVED_SERVERS = {"admin", "review"}  # the bot's own in-process servers
 
 
 class BotConfigError(ValueError):
@@ -257,6 +258,12 @@ def parse_bot_config(data: Any, env: Mapping[str, str], source: str = "") -> Bot
             problems.append(f"{where}: invalid name (use lowercase letters, digits, - and _)")
             continue
         stype = s.get("type")
+        if name in RESERVED_SERVERS:
+            problems.append(f"{where}: the name {name!r} is reserved for the bot's own tools")
+            continue
+        if name in BUILTIN_SERVERS and stype != "builtin":
+            problems.append(f"{where}: {name!r} is the built-in server; use type: builtin")
+            continue
         if stype not in ("builtin", "http", "sse", "stdio"):
             problems.append(f"{where}.type must be builtin, http, sse or stdio")
             continue
